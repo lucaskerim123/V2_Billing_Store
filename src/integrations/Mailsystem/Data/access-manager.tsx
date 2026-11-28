@@ -4,7 +4,7 @@ type Row=Record<string,any>;
 type Rule={mailbox_id:string;selector_type:string;selector_code:string;capabilities:string[]};
 const capabilities=[["mail.read","Read / receive"],["mail.send","Send / reply"],["mail.update","Manage messages"],["mail.delete","Delete"],["mail.manage_members","Manage members"],["mail.manage_settings","Manage settings"]];
 export function MailAccessManager({onLoad,onSave,onSync,canManage=false}:{onLoad:()=>Promise<any>;onSave:(body:any)=>Promise<any>;onSync?:()=>Promise<any>;canManage?:boolean}){
- const [data,setData]=useState<any>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState(""),[mailbox,setMailbox]=useState(""),[kind,setKind]=useState("group"),[edits,setEdits]=useState<Record<string,Rule>>({});
+ const [data,setData]=useState<any>(null),[busy,setBusy]=useState(false),[status,setStatus]=useState(""),[mailbox,setMailbox]=useState(""),[kind,setKind]=useState("group_department"),[selectedDepartment,setSelectedDepartment]=useState(""),[edits,setEdits]=useState<Record<string,Rule>>({});
  async function load(sync=false){
   setBusy(true);setStatus("");
   try{
@@ -16,14 +16,14 @@ export function MailAccessManager({onLoad,onSave,onSync,canManage=false}:{onLoad
  useEffect(()=>{void load();},[]);
  const directory=data?.directory||{},core=data?.core||{};
  const users:Row[]=directory.users||[],groups:Row[]=directory.groups||[],departments:Row[]=directory.departments||[],boxes:Row[]=core.mailboxes||[];
- const entries:Row[]=kind==="group"?groups:kind==="department"?departments:kind==="user"?users:(core.roles||[]).filter((r:Row)=>r.active).map((r:Row)=>({code:r.external_code,name:r.display_name}));
+ const entries:Row[]=kind==="group_department"?groups.filter(g=>!!selectedDepartment).map(g=>({...g,code:String(g.code||g.id)+"|"+selectedDepartment})):kind==="group"?groups:kind==="department"?departments:kind==="user"?users:(core.roles||[]).filter((r:Row)=>r.active).map((r:Row)=>({code:r.external_code,name:r.display_name}));
  const ruleKey=(type:string,code:string,box:string)=>[type,code,box].join(":");
  function current(type:string,code:string):Rule{
   const key=ruleKey(type,code,mailbox);
   if(edits[key])return edits[key];
   const host=(data?.rules||[]).find((r:Rule)=>r.selector_type===type&&r.selector_code===code&&r.mailbox_id===mailbox);
   if(host)return host;
-  const remote=(core.mappings||[]).find((r:Row)=>r.active&&r.mailbox_id===mailbox&&r["external_"+type+"_code"]===code&&[r.external_group_code,r.external_department_code,r.external_role_code].filter(Boolean).length===1);
+  const remote=(core.mappings||[]).find((r:Row)=>r.active&&r.mailbox_id===mailbox&&(type==="group_department"?r.external_group_code===code.split("|")[0]&&r.external_department_code===code.split("|")[1]&&!r.external_role_code:r["external_"+type+"_code"]===code&&[r.external_group_code,r.external_department_code,r.external_role_code].filter(Boolean).length===1));
   const profile=(core.accessProfiles||[]).find((p:Row)=>p.id===remote?.access_profile_id);
   const remoteUser=(core.remoteUsers||[]).find((r:Row)=>r.external_user_id===code);
   const direct=(core.mailboxGrants||[]).filter((r:Row)=>type==="user"&&r.remote_user_id===remoteUser?.id&&r.mailbox_id===mailbox&&r.source_type==="direct"&&r.source_id?.startsWith("host-policy:"));
@@ -40,12 +40,13 @@ export function MailAccessManager({onLoad,onSave,onSync,canManage=false}:{onLoad
  }
  return <section className="panel">
   <div className="panelTitle"><h2>Mailbox access and staff directory</h2></div>
-  <p className="muted">Use department-rank groups for scoped staff access. Unqualified global group or department rules can grant broader access. The Mail System enforces these rules within its security limits.</p>
+  <p className="muted">Select a real staff user group and department together for scoped access. Use Staff group (global) only for system-wide ranks. The Mail System enforces these rules within its security limits.</p>
   <p>{users.length} staff · {groups.length} groups · {departments.length} departments · {boxes.length} permitted mailboxes</p>
   <div className="inlineActions">{onSync&&<button type="button" disabled={busy||!canManage} onClick={()=>void load(true)}>Sync now</button>}<button className="secondary" type="button" disabled={busy} onClick={()=>void load()}>Refresh status</button></div>
   <p role="status">{status}</p>
   <div className="two"><label>Mailbox <select value={mailbox} onChange={e=>setMailbox(e.target.value)}><option value="">Select mailbox</option>{boxes.map(b=><option key={b.id} value={b.id}>{b.address} · {b.kind}</option>)}</select></label>
-  <label>Assign by <select value={kind} onChange={e=>setKind(e.target.value)}><option value="group">Staff group / department rank</option><option value="department">Department</option><option value="role">Role</option><option value="user">Individual staff</option></select></label></div>
+  <label>Assign by <select value={kind} onChange={e=>setKind(e.target.value)}><option value="group_department">Staff group + department</option><option value="group">Staff group (global)</option><option value="department">Department</option><option value="role">Role</option><option value="user">Individual staff</option></select></label></div>
+  {kind==="group_department"&&<label>Department <select value={selectedDepartment} onChange={e=>setSelectedDepartment(e.target.value)}><option value="">Select department</option>{departments.map(d=><option key={d.code||d.id} value={d.code||d.id}>{d.name}</option>)}</select></label>}
   {!mailbox&&!busy&&<p className="muted">No assigned mailboxes. Configure mailboxes and synchronize the directory first.</p>}
   {mailbox&&<div style={{overflowX:"auto"}}><table><thead><tr><th>Directory entry</th>{capabilities.map(([cap,label])=><th key={cap}>{label}</th>)}</tr></thead><tbody>{entries.map(entry=>{const code=String(entry.code||entry.id),rule=current(kind,code);return <tr key={code}><td>{entry.name||entry.display_name||entry.email||code}</td>{capabilities.map(([cap,label])=><td key={cap}><input type="checkbox" aria-label={label+" for "+(entry.name||entry.display_name||code)} checked={rule.capabilities.includes(cap)} disabled={busy||!canManage} onChange={e=>toggle(code,cap,e.target.checked)}/></td>)}</tr>})}</tbody></table></div>}
   <button type="button" disabled={busy||!canManage||!Object.keys(edits).length} onClick={()=>void save()}>Save access and sync ({Object.keys(edits).length} changes)</button>
