@@ -1,4 +1,4 @@
-import {departmentMailGroups,staffDepartmentMailGroups} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
+import {staffGroupDepartmentAssignments} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
 import { requireIntegrationAdmin, integrationErrorResponse, hasIntegrationPermission } from "@/lib/integrations/admin-context";
 import { createClient } from "@supabase/supabase-js";
 import { getMailModuleConfig } from "@/integrations/Mailsystem/Data/config";
@@ -73,12 +73,11 @@ export async function GET(req: Request) {
       group_codes: (Array.isArray(member.group_ids) ? member.group_ids : []).map((id: unknown) => groupById.get(String(id))).filter(Boolean).map((group: any) => group.code),
       department_codes: (departmentsByUser.get(String(member.user_id)) || []).map((id) => departmentRows.find((department: any) => department.id === id)).filter(Boolean).map((department: any) => department.code),
     }));
-    const scopedGroups=departmentMailGroups(departments||[]);
     let core:any={};let connectionError:string|null=null;
     try{const config=await getMailModuleConfig();core=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-catalogue");}catch(error){connectionError=error instanceof Error?error.message:String(error);}
     const {data:rules,error:rulesError}=await serviceDb().from("app_mail_settings").select("key,value").like("key","host_access_rule:%");
     if(rulesError)throw rulesError;
-    return Response.json({ directory: { groups:[...groups,...scopedGroups.map(group=>({...group,id:group.code}))], departments: departmentRows, users:users.map((user:any)=>({...user,group_codes:[...new Set([...user.group_codes,...staffDepartmentMailGroups(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[])])]})) }, core, connectionError, rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ directory: { groups, departments: departmentRows, users:users.map((user:any)=>({...user,group_department_assignments:staffGroupDepartmentAssignments(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[])})) }, core, connectionError, rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return integrationErrorResponse(error, "Unable to load Mail System access settings.");
   }
@@ -96,7 +95,8 @@ export async function PUT(req:Request){
   const body=await req.json().catch(()=>null);
   if(!Array.isArray(body?.rules)||body.rules.length>500)throw Object.assign(new Error("Provide up to 500 access rules."),{status:400});
   const rules=body.rules.map((rule:any)=>{
-   if(!["group","department","role","user"].includes(rule?.selector_type)||typeof rule.selector_code!=="string"||!rule.selector_code.trim()||rule.selector_code.length>255||typeof rule.mailbox_id!=="string"||!/^[0-9a-f-]{36}$/i.test(rule.mailbox_id)||!Array.isArray(rule.capabilities)||rule.capabilities.some((cap:unknown)=>!["mail.read","mail.send","mail.update","mail.delete","mail.manage_members","mail.manage_settings"].includes(String(cap))))throw Object.assign(new Error("Invalid access rule."),{status:400});
+   if(!["group","department","role","user","group_department"].includes(rule?.selector_type)||typeof rule.selector_code!=="string"||!rule.selector_code.trim()||rule.selector_code.length>255||typeof rule.mailbox_id!=="string"||!/^[0-9a-f-]{36}$/i.test(rule.mailbox_id)||!Array.isArray(rule.capabilities)||rule.capabilities.some((cap:unknown)=>!["mail.read","mail.send","mail.update","mail.delete","mail.manage_members","mail.manage_settings"].includes(String(cap))))throw Object.assign(new Error("Invalid access rule."),{status:400});
+   if(rule.selector_type==="group_department"&&!/^[a-zA-Z0-9._-]+[|][a-zA-Z0-9._-]+$/.test(rule.selector_code.trim()))throw Object.assign(new Error("Select a real staff group and department."),{status:400});
    return {mailbox_id:rule.mailbox_id,selector_type:rule.selector_type,selector_code:rule.selector_code.trim(),capabilities:[...new Set<string>(rule.capabilities)]};
   });
   const config=await getMailModuleConfig();
