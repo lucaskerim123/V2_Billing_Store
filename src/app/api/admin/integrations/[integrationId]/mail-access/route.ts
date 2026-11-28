@@ -96,14 +96,15 @@ export async function PUT(req:Request){
   const body=await req.json().catch(()=>null);
   if(!Array.isArray(body?.rules)||body.rules.length>500)throw Object.assign(new Error("Provide up to 500 access rules."),{status:400});
   const rules=body.rules.map((rule:any)=>{
-   if(!["group","department","role","user"].includes(rule?.selector_type)||typeof rule.selector_code!=="string"||!rule.selector_code.trim()||rule.selector_code.length>255||typeof rule.mailbox_id!=="string"||!/^[0-9a-f-]{36}$/i.test(rule.mailbox_id)||!Array.isArray(rule.capabilities)||rule.capabilities.some((cap:unknown)=>!["mail.read","mail.send","mail.update","mail.delete","mail.manage_members","mail.manage_settings"].includes(String(cap))))throw Object.assign(new Error("Invalid access rule."),{status:400});
-   return {mailbox_id:rule.mailbox_id,selector_type:rule.selector_type,selector_code:rule.selector_code.trim(),capabilities:[...new Set<string>(rule.capabilities)]};
+   if(!["group","department","role","user","group_department"].includes(rule?.selector_type)||typeof rule.selector_code!=="string"||!rule.selector_code.trim()||rule.selector_code.length>255||typeof rule.mailbox_id!=="string"||!/^[0-9a-f-]{36}$/i.test(rule.mailbox_id)||!Array.isArray(rule.capabilities)||rule.capabilities.some((cap:unknown)=>!["mail.read","mail.send","mail.update","mail.delete","mail.manage_members","mail.manage_settings"].includes(String(cap))))throw Object.assign(new Error("Invalid access rule."),{status:400});
+   if(rule.selector_type==="group_department"&&(typeof rule.department_code!=="string"||!rule.department_code.trim()||rule.department_code.length>255))throw Object.assign(new Error("Select a valid department."),{status:400});
+   return {mailbox_id:rule.mailbox_id,...(rule.selector_type==="group_department"?{department_code:rule.department_code.trim()}:{}),selector_type:rule.selector_type,selector_code:rule.selector_code.trim(),capabilities:[...new Set<string>(rule.capabilities)]};
   });
   const config=await getMailModuleConfig();
   const result=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-mappings","PUT",{rules});
   const db=serviceDb();
   if(rules.length){
-   const {error}=await db.from("app_mail_settings").upsert(rules.map((rule:any)=>({key:"host_access_rule:"+rule.selector_type+":"+encodeURIComponent(rule.selector_code)+":"+rule.mailbox_id,value:rule})),{onConflict:"key"});
+   const {error}=await db.from("app_mail_settings").upsert(rules.map((rule:any)=>({key:"host_access_rule:"+rule.selector_type+":"+encodeURIComponent(rule.selector_code)+":"+(rule.selector_type==="group_department"?encodeURIComponent(rule.department_code)+":":"")+rule.mailbox_id,value:rule})),{onConflict:"key"});
    if(error)throw error;
   }
   const sync=await fetch(new URL("/api/admin/integrations/mailsystem/mail-directory",req.url),{method:"POST",headers:{authorization:req.headers.get("authorization")||"","content-type":"application/json"},cache:"no-store"});

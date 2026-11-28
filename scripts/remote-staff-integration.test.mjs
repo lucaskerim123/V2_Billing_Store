@@ -239,3 +239,10 @@ test("directory synchronization reports pending and failed users without reconci
  assert.ok(result.failures.some(item=>item.external_user_id==="pending"));
  assert.equal(calls.some(call=>call.body.complete_snapshot===true),false);
 });
+
+test("combined mailbox selectors retain independent department identity",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const ui=await readFile(new URL("../src/integrations/Mailsystem/Data/access-manager.tsx",import.meta.url),"utf8");
+ const api=await readFile(new URL("../src/app/api/admin/integrations/[integrationId]/mail-access/route.ts",import.meta.url),"utf8");
+ assert.match(ui,/group_department/); assert.match(ui,/r.department_code===department/); assert.match(api,/encodeURIComponent\(rule.department_code\)/);
+});
