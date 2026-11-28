@@ -87,6 +87,27 @@ export async function POST(req: Request) {
       throw Object.assign(new Error(detail || "Mail System could not detect the Billing Store directory. Check that the API key includes remote:staff:sync."), { status: directoryResponse.status });
     }
 
+    // Replay the existing integration's saved configuration before calculating mailbox grants.
+    const [{data:rules,error:rulesError},{data:adminGroups,error:adminError}]=await Promise.all([
+      db.from("app_mail_settings").select("key,value").like("key","host_access_rule:%"),
+      db.from("app_mail_settings").select("value").eq("key","host_access_admin_groups").maybeSingle(),
+    ]);
+    if(rulesError||adminError)throw Object.assign(new Error("Could not read saved Mail Settings policy."),{status:503});
+    const groupSet=new Set(groupDirectory.map((g:any)=>g.code)),departmentSet=new Set(departmentDirectory.map((g:any)=>g.code));
+    const configuredRules=(rules||[]).map(row=>row.value).filter((rule:any)=>{
+      if(!rule||typeof rule.selector_code!=="string")return false;
+      if(rule.selector_type==="group")return groupSet.has(rule.selector_code);
+      if(rule.selector_type==="department")return departmentSet.has(rule.selector_code);
+      if(rule.selector_type==="group_department"){const [g,dept]=rule.selector_code.split("|");return groupSet.has(g)&&departmentSet.has(dept);}
+      return true;
+    });
+    const admins=Array.isArray(adminGroups?.value)?adminGroups.value.filter((code:unknown)=>groupSet.has(code)):undefined;
+    if(configuredRules.length||admins!==undefined){
+      const policyResponse=await fetch(config.baseUrl+"/api/integrations/remote-staff/access-mappings",{method:"PUT",headers:{Authorization:"Bearer "+config.apiKey,"Content-Type":"application/json"},body:JSON.stringify({rules:configuredRules,...(admins!==undefined?{admin_group_codes:admins}:{})}),cache:"no-store",signal:AbortSignal.timeout(45000)});
+      const policyResult=await policyResponse.json().catch(()=>({}));
+      if(!policyResponse.ok||policyResult.ok!==true)throw Object.assign(new Error(typeof policyResult.error==="string"?policyResult.error:"Mailbox policy synchronization incomplete."),{status:409});
+    }
+
     const sourceRevision = Date.now();
     const outcomes: any[] = [];
     const syncMember=async(member:any)=>{

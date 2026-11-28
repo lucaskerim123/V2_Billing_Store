@@ -39,7 +39,7 @@ async function coreRequest(baseUrl: string, apiKey: string, path: string, method
 
 export async function GET(req: Request) {
   try {
-    const { db } = await context(req);
+    const { db, access } = await context(req);
 
 
     const [{ data: snapshot, error: snapshotError }, { data: departments, error: departmentError }, { data: departmentStaff, error: departmentStaffError }] = await Promise.all([
@@ -78,7 +78,9 @@ export async function GET(req: Request) {
     try{const config=await getMailModuleConfig();core=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-catalogue");}catch(error){connectionError=error instanceof Error?error.message:String(error);}
     const {data:rules,error:rulesError}=await serviceDb().from("app_mail_settings").select("key,value").like("key","host_access_rule:%");
     if(rulesError)throw rulesError;
-    return Response.json({ directory: { groups, departments: departmentRows, users:users.map((user:any)=>({...user,group_department_assignments:staffGroupDepartmentAssignments(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[],groupRanks)})) }, core, connectionError, rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
+    const {data:adminGroups,error:adminError}=await serviceDb().from("app_mail_settings").select("value").eq("key","host_access_admin_groups").maybeSingle();
+    if(adminError)throw adminError;
+    return Response.json({ directory: { groups, departments: departmentRows, users:users.map((user:any)=>({...user,group_department_assignments:staffGroupDepartmentAssignments(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[],groupRanks)})) }, core, connectionError, canManage:hasIntegrationPermission(access,"integrations.manage")||hasIntegrationPermission(access,"integrations.mail.manage"), admin_group_codes:adminGroups?.value||[], rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return integrationErrorResponse(error, "Unable to load Mail System access settings.");
   }
@@ -92,7 +94,7 @@ function serviceDb(){
 export async function PUT(req:Request){
  try{
   await requireIntegrationAdmin(req,["integrations.manage","integrations.mail.manage"]);
-  await context(req);
+  const {db:directoryDb}=await context(req);
   const body=await req.json().catch(()=>null);
   if(!Array.isArray(body?.rules)||body.rules.length>500)throw Object.assign(new Error("Provide up to 500 access rules."),{status:400});
   const rules=body.rules.map((rule:any)=>{
@@ -100,14 +102,28 @@ export async function PUT(req:Request){
    if(rule.selector_type==="group_department"&&!/^[a-zA-Z0-9._-]+[|][a-zA-Z0-9._-]+$/.test(rule.selector_code.trim()))throw Object.assign(new Error("Select a real staff group and department."),{status:400});
    return {mailbox_id:rule.mailbox_id,selector_type:rule.selector_type,selector_code:rule.selector_code.trim(),capabilities:[...new Set<string>(rule.capabilities)]};
   });
+  const hasAdminGroups=Object.prototype.hasOwnProperty.call(body,"admin_group_codes");
+  let adminGroups:string[]=[];
+  if(hasAdminGroups){
+   if(!Array.isArray(body.admin_group_codes)||body.admin_group_codes.some((code:unknown)=>typeof code!=="string"||!code))throw Object.assign(new Error("Invalid administrator group selection."),{status:400});
+   adminGroups=[...new Set<string>(body.admin_group_codes)];
+  }
+  const [{data:groups,error:groupError},{data:departments,error:departmentError}]=await Promise.all([directoryDb.from("staff_groups").select("id,slug"),directoryDb.from("support_departments").select("id,slug").eq("enabled",true)]);
+  if(groupError||departmentError)throw Object.assign(new Error("Could not verify the Billing Store directory."),{status:503});
+  const groupCodes=new Set((groups||[]).map(g=>String(g.slug||g.id))),departmentCodes=new Set((departments||[]).map(g=>String(g.slug||g.id)));
+  if(adminGroups.some(code=>!groupCodes.has(code))||rules.some((rule:any)=>rule.selector_type==="group"&&!groupCodes.has(rule.selector_code)||rule.selector_type==="department"&&!departmentCodes.has(rule.selector_code)||rule.selector_type==="group_department"&&(!groupCodes.has(rule.selector_code.split("|")[0])||!departmentCodes.has(rule.selector_code.split("|")[1]))))throw Object.assign(new Error("Choose existing Billing Store groups and departments."),{status:400});
   const config=await getMailModuleConfig();
-  const result=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-mappings","PUT",{rules});
+  const result=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-mappings","PUT",{rules,...(hasAdminGroups?{admin_group_codes:adminGroups}:{})});
   const db=serviceDb();
+  if(hasAdminGroups){
+   const {error}=await db.from("app_mail_settings").upsert({key:"host_access_admin_groups",value:adminGroups},{onConflict:"key"});
+   if(error)throw error;
+  }
   if(rules.length){
    const {error}=await db.from("app_mail_settings").upsert(rules.map((rule:any)=>({key:"host_access_rule:"+rule.selector_type+":"+encodeURIComponent(rule.selector_code)+":"+rule.mailbox_id,value:rule})),{onConflict:"key"});
    if(error)throw error;
   }
-  const sync=await fetch(new URL("/api/admin/integrations/mailsystem/mail-directory",req.url),{method:"POST",headers:{authorization:req.headers.get("authorization")||"","content-type":"application/json"},cache:"no-store"});
+  const sync=await fetch(new URL("/api/admin/integrations/mailsystem/mail-directory",req.url),{method:"POST",headers:{authorization:req.headers.get("authorization")||"","content-type":"application/json"},cache:"no-store",signal:AbortSignal.timeout(45000)});
   const syncResult=await sync.json().catch(()=>({}));
   return Response.json({ok:sync.ok&&syncResult.ok!==false,saved:true,core:result,sync:syncResult},{status:sync.ok&&syncResult.ok!==false?200:409,headers:{"cache-control":"no-store"}});
  }catch(error){return integrationErrorResponse(error,"Unable to save mailbox access.");}
