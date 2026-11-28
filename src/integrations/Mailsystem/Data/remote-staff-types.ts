@@ -9,6 +9,7 @@ export type RemoteStaffState = {
   role_codes?: string[];
   department_codes?: string[];
   group_codes?: string[];
+  group_department_assignments?: {group_code:string;department_code:string}[];
 };
 export type RemoteStaffSyncInput = {
   event_id: string;
