@@ -1,4 +1,4 @@
-import {staffGroupDepartmentAssignments} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
+import {staffGroupDepartmentAssignments,loadStaffGroupRanks} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
 import { requireIntegrationAdmin, integrationErrorResponse, hasIntegrationPermission } from "@/lib/integrations/admin-context";
 import { getMailModuleConfig, getMailRemoteIdentityConfig } from "@/integrations/Mailsystem/Data/config";
 import { randomUUID, createPublicKey } from "node:crypto";
@@ -40,6 +40,7 @@ export async function POST(req: Request) {
     }
     const members = snapshot.members;
     const groups = snapshot.groups;
+    const groupRanks=await loadStaffGroupRanks(db,groups);
     const supportedStatuses = new Set<RemoteStaffStatus>(["pending", "active", "on_leave", "suspended", "locked", "disabled", "terminated"]);
     const memberIds = new Set<string>();
     for (const member of members) {
@@ -112,7 +113,7 @@ export async function POST(req: Request) {
           role_codes: [role],
           department_codes: departmentCodes,
           group_codes: [...new Set<string>(groupCodes)],
-          group_department_assignments: staffGroupDepartmentAssignments(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows),
+          group_department_assignments: staffGroupDepartmentAssignments(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows,groupRanks),
         },
       };
       try{
