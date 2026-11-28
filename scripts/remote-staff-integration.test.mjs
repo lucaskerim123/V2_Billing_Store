@@ -146,7 +146,7 @@ test("directory sync repairs signing trust using the saved connection", () => {
 
 
 // Execute the actual directory route with fake database and Mail System boundaries.
-function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[]}, remoteFetch) {
+function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[],loadStaffGroupRanks:async()=>({})}, remoteFetch) {
   const calls = [];
   const departments = [{ id: "dep-1", slug: "help", name: "Help" }];
   const db = {
@@ -209,13 +209,15 @@ test("directory sync transmits group and department codes and preserves non-acti
 
 test("department mailbox assignments contain actual rank groups and exact departments only",async()=>{
  const {staffGroupDepartmentAssignments}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
- const deps=[{id:"a",slug:"general-support"},{id:"b",slug:"advanced-general-support"},{id:"c",slug:"technical-support"},{id:"d",slug:"sales-enquiries"},{id:"e",slug:"disabled",enabled:false}];
- assert.deepEqual(staffGroupDepartmentAssignments(["support","senior-support"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps),[{group_code:"support",department_code:"general-support"},{group_code:"senior-support",department_code:"technical-support"}]);
- assert.deepEqual(staffGroupDepartmentAssignments(["support"],[{department_id:"b",position_rank:3}],deps),[]);
- assert.deepEqual(staffGroupDepartmentAssignments(["support","senior-support"],[{department_id:"a",position_rank:null}],deps),[{group_code:"support",department_code:"general-support"}]);
- assert.deepEqual(staffGroupDepartmentAssignments(["senior-support"],[{department_id:"b",position_rank:3}],deps),[{group_code:"senior-support",department_code:"advanced-general-support"}]);
- assert.deepEqual(staffGroupDepartmentAssignments(["support"],[{department_id:"e",position_rank:1}],deps),[]);
- assert.deepEqual(staffGroupDepartmentAssignments(["senior-support"],[],deps),[]);
+ // Arbitrary directory codes prove the integration does not define ranks or departments.
+ const deps=[{id:"a",slug:"new-service"},{id:"b",slug:"escalation"},{id:"c",slug:"other-service"},{id:"e",slug:"disabled",enabled:false}];
+ const ranks={"new-agent":1,"new-specialist":3};
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent","new-specialist"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps,ranks),[{group_code:"new-agent",department_code:"new-service"},{group_code:"new-specialist",department_code:"other-service"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent"],[{department_id:"b",position_rank:3}],deps,ranks),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent","new-specialist"],[{department_id:"a",position_rank:null}],deps,ranks),[{group_code:"new-agent",department_code:"new-service"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-specialist"],[{department_id:"b",position_rank:3}],deps,ranks),[{group_code:"new-specialist",department_code:"escalation"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent"],[{department_id:"e",position_rank:1}],deps,ranks),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-specialist"],[],deps,ranks),[]);
  assert.doesNotMatch(directoryRoute,/departmentMailGroups|staffDepartmentMailGroups/);
  assert.match(directoryRoute,/group_department_assignments: staffGroupDepartmentAssignments/);
 });
@@ -241,4 +243,13 @@ test("directory synchronization reports pending and failed users without reconci
  assert.ok(result.failures.some(item=>item.external_user_id==="timeout"));
  assert.ok(result.failures.some(item=>item.external_user_id==="pending"));
  assert.equal(calls.some(call=>call.body.complete_snapshot===true),false);
+});
+
+test("rank definitions are read from Billing Store for every detected group",async()=>{
+ const {loadStaffGroupRanks}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
+ const calls=[];
+ const db={rpc:async(name,args)=>{calls.push([name,args.p_slug]);return {data:args.p_slug==="fresh-group"?4:0,error:null}}};
+ assert.deepEqual(await loadStaffGroupRanks(db,[{slug:"fresh-group"},{slug:"unranked-group"}]),{"fresh-group":4,"unranked-group":0});
+ assert.deepEqual(calls,[["staff_group_rank","fresh-group"],["staff_group_rank","unranked-group"]]);
+ await assert.rejects(()=>loadStaffGroupRanks({rpc:async()=>({error:{message:"unavailable"}})},[{slug:"fresh-group"}]),/unavailable/);
 });
