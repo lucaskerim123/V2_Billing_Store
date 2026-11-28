@@ -146,7 +146,7 @@ test("directory sync repairs signing trust using the saved connection", () => {
 
 
 // Execute the actual directory route with fake database and Mail System boundaries.
-function directoryHarness(snapshot, policy = {departmentMailGroups:()=>[],staffDepartmentMailGroups:()=>[]}, remoteFetch) {
+function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[]}, remoteFetch) {
   const calls = [];
   const departments = [{ id: "dep-1", slug: "help", name: "Help" }];
   const db = {
@@ -198,6 +198,8 @@ test("directory sync transmits group and department codes and preserves non-acti
   assert.equal((await response.json()).ok, true);
   const sync = calls.find((call) => call.path.endsWith("/sync"));
   assert.deepEqual(sync.body.user.group_codes, ["support"]);
+  assert.deepEqual(sync.body.user.group_department_assignments, []);
+  assert.deepEqual(calls.find(call=>call.path.endsWith("/directory")).body.groups.map(g=>g.code), ["support"]);
   assert.deepEqual(sync.body.user.department_codes, ["help"]);
   assert.deepEqual(sync.body.user.role_codes, ["support"]);
   assert.equal(sync.body.user.status, "locked");
@@ -205,16 +207,17 @@ test("directory sync transmits group and department codes and preserves non-acti
   assert.equal(calls.at(-1).body.complete_snapshot, true);
 });
 
-test("department mailbox rank derives only from valid department membership and assigned ranks",async()=>{
- const {departmentMailGroups,staffDepartmentMailGroups}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
- const deps=[{id:"a",slug:"general-support"},{id:"b",slug:"advanced-general-support"},{id:"c",slug:"technical-support"},{id:"d",slug:"sales-enquiries"}];
- assert.equal(departmentMailGroups(deps).length,15);
- assert.deepEqual(staffDepartmentMailGroups(["support","senior-support"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps),["mail-dept-general-rank-1","mail-dept-technical-rank-3"]);
- assert.deepEqual(staffDepartmentMailGroups(["support"],[{department_id:"b",position_rank:3}],deps),[]);
- assert.deepEqual(staffDepartmentMailGroups(["support","senior-support"],[{department_id:"a",position_rank:null}],deps),["mail-dept-general-rank-1"]);
- assert.deepEqual(staffDepartmentMailGroups(["senior-support"],[{department_id:"b",position_rank:3}],deps),["mail-dept-general-rank-3"]);
- assert.deepEqual(staffDepartmentMailGroups(["senior-support"],[],deps),[]);
- assert.deepEqual(staffDepartmentMailGroups(["support"],[{department_id:"d",position_rank:1}],deps),["mail-dept-sales-rank-1"]);
+test("department mailbox assignments contain actual rank groups and exact departments only",async()=>{
+ const {staffGroupDepartmentAssignments}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
+ const deps=[{id:"a",slug:"general-support"},{id:"b",slug:"advanced-general-support"},{id:"c",slug:"technical-support"},{id:"d",slug:"sales-enquiries"},{id:"e",slug:"disabled",enabled:false}];
+ assert.deepEqual(staffGroupDepartmentAssignments(["support","senior-support"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps),[{group_code:"support",department_code:"general-support"},{group_code:"senior-support",department_code:"technical-support"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["support"],[{department_id:"b",position_rank:3}],deps),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["support","senior-support"],[{department_id:"a",position_rank:null}],deps),[{group_code:"support",department_code:"general-support"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["senior-support"],[{department_id:"b",position_rank:3}],deps),[{group_code:"senior-support",department_code:"advanced-general-support"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["support"],[{department_id:"e",position_rank:1}],deps),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["senior-support"],[],deps),[]);
+ assert.doesNotMatch(directoryRoute,/departmentMailGroups|staffDepartmentMailGroups/);
+ assert.match(directoryRoute,/group_department_assignments: staffGroupDepartmentAssignments/);
 });
 
 test("directory synchronization reports pending and failed users without reconciling an incomplete snapshot",async()=>{
