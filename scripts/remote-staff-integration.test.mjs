@@ -146,7 +146,7 @@ test("directory sync repairs signing trust using the saved connection", () => {
 
 
 // Execute the actual directory route with fake database and Mail System boundaries.
-function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[],loadStaffGroupRanks:async()=>({})}, remoteFetch) {
+function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[],loadStaffGroupRanks:async()=>({})}, remoteFetch, settings=[]) {
   const calls = [];
   const departments = [{ id: "dep-1", slug: "help", name: "Help" }];
   const db = {
@@ -154,6 +154,7 @@ function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()
     from(table) {
       if (table === "app_integrations") return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { installed: true, enabled: true } }) }) }) };
       if (table === "support_departments") return { select: () => ({ eq: async () => ({ data: departments }) }) };
+      if (table === "app_mail_settings") return { select: () => ({ like: async () => ({data:settings.filter(row=>row.key.startsWith("host_access_rule:")),error:null}), eq: () => ({maybeSingle:async()=>({data:settings.find(row=>row.key==="host_access_admin_groups")||null,error:null})}) }) };
       if (table === "support_department_staff") return { select: async () => ({ data: [{ user_id: "user-1", department_id: "dep-1" }] }) };
       throw new Error("Unexpected table: " + table);
     },
@@ -252,4 +253,15 @@ test("rank definitions are read from Billing Store for every detected group",asy
  assert.deepEqual(await loadStaffGroupRanks(db,[{slug:"fresh-group"},{slug:"unranked-group"}]),{"fresh-group":4,"unranked-group":0});
  assert.deepEqual(calls,[["staff_group_rank","fresh-group"],["staff_group_rank","unranked-group"]]);
  await assert.rejects(()=>loadStaffGroupRanks({rpc:async()=>({error:{message:"unavailable"}})},[{slug:"fresh-group"}]),/unavailable/);
+});
+
+test("existing directory sync pushes Billing-owned mailbox and administrator settings before applying staff",async()=>{
+ const rule={mailbox_id:"box",selector_type:"group_department",selector_code:"custom|help",capabilities:["mail.read"]};
+ const settings=[{key:"host_access_rule:group_department:custom%7Chelp:box",value:rule},{key:"host_access_admin_groups",value:["custom"]}];
+ const {POST,calls}=directoryHarness({groups:[{id:"g",slug:"custom",name:"Custom"}],members:[{user_id:"user-1",status:"active",group_ids:["g"]}]},undefined,undefined,settings);
+ const result=await POST(new Request("https://billing.example.test"));
+ assert.equal(result.status,200);
+ const index=calls.findIndex(call=>call.path.endsWith("/access-mappings"));
+ assert.ok(index>calls.findIndex(call=>call.path.endsWith("/directory"))&&index<calls.findIndex(call=>call.path.endsWith("/sync")));
+ assert.deepEqual(calls[index].body,{rules:[rule],admin_group_codes:["custom"]});
 });
