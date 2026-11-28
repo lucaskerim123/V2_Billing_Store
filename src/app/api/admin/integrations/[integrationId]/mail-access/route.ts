@@ -1,4 +1,4 @@
-import {staffGroupDepartmentAssignments} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
+import {staffGroupDepartmentAssignments,loadStaffGroupRanks} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
 import { requireIntegrationAdmin, integrationErrorResponse, hasIntegrationPermission } from "@/lib/integrations/admin-context";
 import { createClient } from "@supabase/supabase-js";
 import { getMailModuleConfig } from "@/integrations/Mailsystem/Data/config";
@@ -54,6 +54,7 @@ export async function GET(req: Request) {
       id: String(group.id), code: String(group.slug || group.id), name: String(group.name || group.slug),
       permissions: Object.entries(group.permissions || {}).filter(([, enabled]) => enabled === true).map(([permission]) => permission),
     })) : [];
+    const groupRanks=await loadStaffGroupRanks(db,groups);
     const departmentRows = Array.isArray(departments) ? departments.map((department: any) => ({
       id: String(department.id), code: String(department.slug || department.id), name: String(department.name),
     })) : [];
@@ -77,7 +78,7 @@ export async function GET(req: Request) {
     try{const config=await getMailModuleConfig();core=await coreRequest(config.baseUrl,config.apiKey,"/api/integrations/remote-staff/access-catalogue");}catch(error){connectionError=error instanceof Error?error.message:String(error);}
     const {data:rules,error:rulesError}=await serviceDb().from("app_mail_settings").select("key,value").like("key","host_access_rule:%");
     if(rulesError)throw rulesError;
-    return Response.json({ directory: { groups, departments: departmentRows, users:users.map((user:any)=>({...user,group_department_assignments:staffGroupDepartmentAssignments(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[])})) }, core, connectionError, rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ directory: { groups, departments: departmentRows, users:users.map((user:any)=>({...user,group_department_assignments:staffGroupDepartmentAssignments(user.group_codes,(departmentStaff||[]).filter((row:any)=>String(row.user_id)===user.id),departments||[],groupRanks)})) }, core, connectionError, rules:(rules||[]).map(row=>row.value) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return integrationErrorResponse(error, "Unable to load Mail System access settings.");
   }
