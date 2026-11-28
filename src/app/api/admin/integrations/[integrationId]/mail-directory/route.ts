@@ -1,4 +1,4 @@
-import {departmentMailGroups,staffDepartmentMailGroups} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
+import {staffGroupDepartmentAssignments} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
 import { requireIntegrationAdmin, integrationErrorResponse, hasIntegrationPermission } from "@/lib/integrations/admin-context";
 import { getMailModuleConfig, getMailRemoteIdentityConfig } from "@/integrations/Mailsystem/Data/config";
 import { randomUUID, createPublicKey } from "node:crypto";
@@ -65,7 +65,6 @@ export async function POST(req: Request) {
     const departmentDirectory = departmentRows.map((item: any) => ({ code: String(item.slug || item.id), name: String(item.name) }));
     const groupDirectory = groups.map((item: any) => ({ code: String(item.slug || item.id), name: String(item.name || item.slug), permissions: Object.entries(item.permissions || {}).filter(([, enabled]) => enabled === true).map(([permission]) => permission) }));
 
-    groupDirectory.push(...departmentMailGroups(departmentRows));
     const config = await getMailModuleConfig();
     const identity = await getMailRemoteIdentityConfig();
     const publicJwk = createPublicKey(identity.privateKey).export({ format: "jwk" });
@@ -112,7 +111,8 @@ export async function POST(req: Request) {
           profile: { job_title: member.title || null, employee_number: member.employee_number || null },
           role_codes: [role],
           department_codes: departmentCodes,
-          group_codes: [...new Set<string>([...groupCodes,...staffDepartmentMailGroups(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows)])],
+          group_codes: [...new Set<string>(groupCodes)],
+          group_department_assignments: staffGroupDepartmentAssignments(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows),
         },
       };
       try{
