@@ -130,7 +130,7 @@ export default function IntegrationManagerPage() {
             <p style={{ fontSize: 12, opacity: .65, margin: "8px 0 0" }}>Features: {item.features.join(" · ")}</p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            {item.state.installed && item.route && <Link href={item.route} style={{ padding: "8px 12px", border: "1px solid var(--admin-border,#d5dbe5)", borderRadius: 8, textDecoration: "none" }}>Open Mail Settings</Link>}
+            {item.state.installed && item.state.enabled && item.route && <Link href={item.route} style={{ padding: "8px 12px", border: "1px solid var(--admin-border,#d5dbe5)", borderRadius: 8, textDecoration: "none" }}>Open Mail Settings</Link>}
             {canManage && !item.state.installed && <button disabled={!!busy} onClick={() => void change(item.id, "install")}>Install</button>}
             {canManage && item.state.installed && !item.state.enabled && <button disabled={!!busy || !ready} title={!ready ? "Configure and verify the connection below first." : undefined} onClick={() => void change(item.id, "enable")}>Enable</button>}
             {canManage && item.state.enabled && <button disabled={!!busy} onClick={() => void change(item.id, "disable")}>Disable</button>}

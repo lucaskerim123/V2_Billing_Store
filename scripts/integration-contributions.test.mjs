@@ -32,3 +32,7 @@ test("discovery supports capitalised integration folders and nested entrypoints"
   assert.equal(result[0].contributions.adminMenu[0].group,"System");
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test("module owns multiple nested pages but cannot escape its route namespace",()=>{
+ const root=mkdtempSync(join(tmpdir(),"orbitfs-pages-"));try{const folder=join(root,"example");mkdirSync(folder);writeFileSync(join(folder,"page.tsx"),"export default function Page(){return null}");const page={label:"Page",entrypoint:"page",permission:"integrations.view"};const manifest={format:"orbitfs-billing-integration-v1",id:"example",displayName:"Example",version:"1",publisher:"Test",distribution:"bundled",installable:true,serverOnly:true,requires:[],entrypoints:{page:"./page.tsx"},contributions:{adminPages:[{...page,route:"/admin/integrations/example"},{...page,route:"/admin/integrations/example/inbox"}]}};const write=()=>writeFileSync(join(folder,"manifest.json"),JSON.stringify(manifest));write();assert.equal(discoverIntegrations(root)[0].contributions.adminPages.length,2);manifest.contributions.adminPages[1].route="/admin/integrations/other/inbox";write();assert.equal(discoverIntegrations(root).length,0);}finally{rmSync(root,{recursive:true,force:true});}
+});

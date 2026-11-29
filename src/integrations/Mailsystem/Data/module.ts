@@ -107,3 +107,20 @@ export async function dispatchMailEvent(input: {
 
 export { syncRemoteStaff, provisionRemoteStaffLogin, createRemoteActorAssertion, terminateRemoteStaff, exchangeRemoteIdentity, assignRemoteAdminPermissions, revokeRemoteSession, refreshRemoteSession } from "./remote-staff";
 export type { RemoteStaffState, RemoteStaffSyncInput, RemoteStaffSyncResult, RemoteStaffSession } from "./remote-staff-types";
+
+export {sendAutomation} from "../Server/transactional";
+import * as admin0 from "../Server/mail-access";
+import * as admin1 from "../Server/mail-connection";
+import * as admin2 from "../Server/mail-directory";
+import * as admin3 from "../Server/mail-discovery";
+import * as admin4 from "../Server/mail-mailboxes";
+const adminHandlers:Record<string,Record<string,any>>={"mail-access":admin0,"mail-connection":admin1,"mail-directory":admin2,"mail-discovery":admin3,"mail-mailboxes":admin4};
+export async function handleAdminRequest(request:Request,path:string,method:string){
+ const handler=adminHandlers[path]?.[method];
+ if(typeof handler!=="function")return Response.json({error:"Mail integration route not found."},{status:404});
+ return handler(request);
+}
+export async function runScheduled(context:{request:Request}){
+ const response=await admin2.POST(context.request);const result=await response.json();
+ if(!response.ok||result.ok!==true)throw new Error(result.error||"Mail directory sync incomplete.");
+}
