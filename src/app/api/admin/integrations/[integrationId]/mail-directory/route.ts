@@ -1,4 +1,4 @@
-import {departmentMailGroups,staffDepartmentMailGroups} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
+import {staffGroupDepartmentAssignments,loadStaffGroupRanks} from "@/integrations/Mailsystem/Data/department-mail-policy.mjs";
 import { requireIntegrationAdmin, integrationErrorResponse, hasIntegrationPermission } from "@/lib/integrations/admin-context";
 import { getMailModuleConfig, getMailRemoteIdentityConfig } from "@/integrations/Mailsystem/Data/config";
 import { randomUUID, createPublicKey } from "node:crypto";
@@ -40,6 +40,7 @@ export async function POST(req: Request) {
     }
     const members = snapshot.members;
     const groups = snapshot.groups;
+    const groupRanks=await loadStaffGroupRanks(db,groups);
     const supportedStatuses = new Set<RemoteStaffStatus>(["pending", "active", "on_leave", "suspended", "locked", "disabled", "terminated"]);
     const memberIds = new Set<string>();
     for (const member of members) {
@@ -65,7 +66,6 @@ export async function POST(req: Request) {
     const departmentDirectory = departmentRows.map((item: any) => ({ code: String(item.slug || item.id), name: String(item.name) }));
     const groupDirectory = groups.map((item: any) => ({ code: String(item.slug || item.id), name: String(item.name || item.slug), permissions: Object.entries(item.permissions || {}).filter(([, enabled]) => enabled === true).map(([permission]) => permission) }));
 
-    groupDirectory.push(...departmentMailGroups(departmentRows));
     const config = await getMailModuleConfig();
     const identity = await getMailRemoteIdentityConfig();
     const publicJwk = createPublicKey(identity.privateKey).export({ format: "jwk" });
@@ -85,6 +85,27 @@ export async function POST(req: Request) {
     if (!directoryResponse.ok) {
       const detail = typeof directoryResult.error === "object" ? directoryResult.error.message : directoryResult.error;
       throw Object.assign(new Error(detail || "Mail System could not detect the Billing Store directory. Check that the API key includes remote:staff:sync."), { status: directoryResponse.status });
+    }
+
+    // Replay the existing integration's saved configuration before calculating mailbox grants.
+    const [{data:rules,error:rulesError},{data:adminGroups,error:adminError}]=await Promise.all([
+      db.from("app_mail_settings").select("key,value").like("key","host_access_rule:%"),
+      db.from("app_mail_settings").select("value").eq("key","host_access_admin_groups").maybeSingle(),
+    ]);
+    if(rulesError||adminError)throw Object.assign(new Error("Could not read saved Mail Settings policy."),{status:503});
+    const groupSet=new Set(groupDirectory.map((g:any)=>g.code)),departmentSet=new Set(departmentDirectory.map((g:any)=>g.code));
+    const configuredRules=(rules||[]).map(row=>row.value).filter((rule:any)=>{
+      if(!rule||typeof rule.selector_code!=="string")return false;
+      if(rule.selector_type==="group")return groupSet.has(rule.selector_code);
+      if(rule.selector_type==="department")return departmentSet.has(rule.selector_code);
+      if(rule.selector_type==="group_department"){const [g,dept]=rule.selector_code.split("|");return groupSet.has(g)&&departmentSet.has(dept);}
+      return true;
+    });
+    const admins=Array.isArray(adminGroups?.value)?adminGroups.value.filter((code:unknown)=>groupSet.has(code)):undefined;
+    if(configuredRules.length||admins!==undefined){
+      const policyResponse=await fetch(config.baseUrl+"/api/integrations/remote-staff/access-mappings",{method:"PUT",headers:{Authorization:"Bearer "+config.apiKey,"Content-Type":"application/json"},body:JSON.stringify({rules:configuredRules,...(admins!==undefined?{admin_group_codes:admins}:{})}),cache:"no-store",signal:AbortSignal.timeout(45000)});
+      const policyResult=await policyResponse.json().catch(()=>({}));
+      if(!policyResponse.ok||policyResult.ok!==true)throw Object.assign(new Error(typeof policyResult.error==="string"?policyResult.error:"Mailbox policy synchronization incomplete."),{status:409});
     }
 
     const sourceRevision = Date.now();
@@ -112,7 +133,8 @@ export async function POST(req: Request) {
           profile: { job_title: member.title || null, employee_number: member.employee_number || null },
           role_codes: [role],
           department_codes: departmentCodes,
-          group_codes: [...new Set<string>([...groupCodes,...staffDepartmentMailGroups(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows)])],
+          group_codes: [...new Set<string>(groupCodes)],
+          group_department_assignments: staffGroupDepartmentAssignments(groupCodes,memberships.filter((row:any)=>String(row.user_id)===userId),departmentRows,groupRanks),
         },
       };
       try{

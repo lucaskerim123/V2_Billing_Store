@@ -146,7 +146,7 @@ test("directory sync repairs signing trust using the saved connection", () => {
 
 
 // Execute the actual directory route with fake database and Mail System boundaries.
-function directoryHarness(snapshot, policy = {departmentMailGroups:()=>[],staffDepartmentMailGroups:()=>[]}, remoteFetch) {
+function directoryHarness(snapshot, policy = {staffGroupDepartmentAssignments:()=>[],loadStaffGroupRanks:async()=>({})}, remoteFetch, settings=[]) {
   const calls = [];
   const departments = [{ id: "dep-1", slug: "help", name: "Help" }];
   const db = {
@@ -154,6 +154,7 @@ function directoryHarness(snapshot, policy = {departmentMailGroups:()=>[],staffD
     from(table) {
       if (table === "app_integrations") return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { installed: true, enabled: true } }) }) }) };
       if (table === "support_departments") return { select: () => ({ eq: async () => ({ data: departments }) }) };
+      if (table === "app_mail_settings") return { select: () => ({ like: async () => ({data:settings.filter(row=>row.key.startsWith("host_access_rule:")),error:null}), eq: () => ({maybeSingle:async()=>({data:settings.find(row=>row.key==="host_access_admin_groups")||null,error:null})}) }) };
       if (table === "support_department_staff") return { select: async () => ({ data: [{ user_id: "user-1", department_id: "dep-1" }] }) };
       throw new Error("Unexpected table: " + table);
     },
@@ -198,6 +199,8 @@ test("directory sync transmits group and department codes and preserves non-acti
   assert.equal((await response.json()).ok, true);
   const sync = calls.find((call) => call.path.endsWith("/sync"));
   assert.deepEqual(sync.body.user.group_codes, ["support"]);
+  assert.deepEqual(sync.body.user.group_department_assignments, []);
+  assert.deepEqual(calls.find(call=>call.path.endsWith("/directory")).body.groups.map(g=>g.code), ["support"]);
   assert.deepEqual(sync.body.user.department_codes, ["help"]);
   assert.deepEqual(sync.body.user.role_codes, ["support"]);
   assert.equal(sync.body.user.status, "locked");
@@ -205,16 +208,19 @@ test("directory sync transmits group and department codes and preserves non-acti
   assert.equal(calls.at(-1).body.complete_snapshot, true);
 });
 
-test("department mailbox rank derives only from valid department membership and assigned ranks",async()=>{
- const {departmentMailGroups,staffDepartmentMailGroups}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
- const deps=[{id:"a",slug:"general-support"},{id:"b",slug:"advanced-general-support"},{id:"c",slug:"technical-support"},{id:"d",slug:"sales-enquiries"}];
- assert.equal(departmentMailGroups(deps).length,15);
- assert.deepEqual(staffDepartmentMailGroups(["support","senior-support"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps),["mail-dept-general-rank-1","mail-dept-technical-rank-3"]);
- assert.deepEqual(staffDepartmentMailGroups(["support"],[{department_id:"b",position_rank:3}],deps),[]);
- assert.deepEqual(staffDepartmentMailGroups(["support","senior-support"],[{department_id:"a",position_rank:null}],deps),["mail-dept-general-rank-1"]);
- assert.deepEqual(staffDepartmentMailGroups(["senior-support"],[{department_id:"b",position_rank:3}],deps),["mail-dept-general-rank-3"]);
- assert.deepEqual(staffDepartmentMailGroups(["senior-support"],[],deps),[]);
- assert.deepEqual(staffDepartmentMailGroups(["support"],[{department_id:"d",position_rank:1}],deps),["mail-dept-sales-rank-1"]);
+test("department mailbox assignments contain actual rank groups and exact departments only",async()=>{
+ const {staffGroupDepartmentAssignments}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
+ // Arbitrary directory codes prove the integration does not define ranks or departments.
+ const deps=[{id:"a",slug:"new-service"},{id:"b",slug:"escalation"},{id:"c",slug:"other-service"},{id:"e",slug:"disabled",enabled:false}];
+ const ranks={"new-agent":1,"new-specialist":3};
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent","new-specialist"],[{department_id:"a",position_rank:1},{department_id:"c",position_rank:3}],deps,ranks),[{group_code:"new-agent",department_code:"new-service"},{group_code:"new-specialist",department_code:"other-service"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent"],[{department_id:"b",position_rank:3}],deps,ranks),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent","new-specialist"],[{department_id:"a",position_rank:null}],deps,ranks),[{group_code:"new-agent",department_code:"new-service"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-specialist"],[{department_id:"b",position_rank:3}],deps,ranks),[{group_code:"new-specialist",department_code:"escalation"}]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-agent"],[{department_id:"e",position_rank:1}],deps,ranks),[]);
+ assert.deepEqual(staffGroupDepartmentAssignments(["new-specialist"],[],deps,ranks),[]);
+ assert.doesNotMatch(directoryRoute,/departmentMailGroups|staffDepartmentMailGroups/);
+ assert.match(directoryRoute,/group_department_assignments: staffGroupDepartmentAssignments/);
 });
 
 test("directory synchronization reports pending and failed users without reconciling an incomplete snapshot",async()=>{
@@ -238,4 +244,24 @@ test("directory synchronization reports pending and failed users without reconci
  assert.ok(result.failures.some(item=>item.external_user_id==="timeout"));
  assert.ok(result.failures.some(item=>item.external_user_id==="pending"));
  assert.equal(calls.some(call=>call.body.complete_snapshot===true),false);
+});
+
+test("rank definitions are read from Billing Store for every detected group",async()=>{
+ const {loadStaffGroupRanks}=await import("../src/integrations/Mailsystem/Data/department-mail-policy.mjs");
+ const calls=[];
+ const db={rpc:async(name,args)=>{calls.push([name,args.p_slug]);return {data:args.p_slug==="fresh-group"?4:0,error:null}}};
+ assert.deepEqual(await loadStaffGroupRanks(db,[{slug:"fresh-group"},{slug:"unranked-group"}]),{"fresh-group":4,"unranked-group":0});
+ assert.deepEqual(calls,[["staff_group_rank","fresh-group"],["staff_group_rank","unranked-group"]]);
+ await assert.rejects(()=>loadStaffGroupRanks({rpc:async()=>({error:{message:"unavailable"}})},[{slug:"fresh-group"}]),/unavailable/);
+});
+
+test("existing directory sync pushes Billing-owned mailbox and administrator settings before applying staff",async()=>{
+ const rule={mailbox_id:"box",selector_type:"group_department",selector_code:"custom|help",capabilities:["mail.read"]};
+ const settings=[{key:"host_access_rule:group_department:custom%7Chelp:box",value:rule},{key:"host_access_admin_groups",value:["custom"]}];
+ const {POST,calls}=directoryHarness({groups:[{id:"g",slug:"custom",name:"Custom"}],members:[{user_id:"user-1",status:"active",group_ids:["g"]}]},undefined,undefined,settings);
+ const result=await POST(new Request("https://billing.example.test"));
+ assert.equal(result.status,200);
+ const index=calls.findIndex(call=>call.path.endsWith("/access-mappings"));
+ assert.ok(index>calls.findIndex(call=>call.path.endsWith("/directory"))&&index<calls.findIndex(call=>call.path.endsWith("/sync")));
+ assert.deepEqual(calls[index].body,{rules:[rule],admin_group_codes:["custom"]});
 });
