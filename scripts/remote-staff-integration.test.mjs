@@ -86,8 +86,8 @@ test("integration manifest advertises remote login and delegated permission feat
 
 const managerPage = readFileSync(new URL("../src/app/admin/integrations/page.tsx", import.meta.url), "utf8");
 const mailSettingsPage = readFileSync(new URL("../src/integrations/Mailsystem/Pages/mail-settings/page.tsx", import.meta.url), "utf8");
-const connectionRoute = readFileSync(new URL("../src/app/api/admin/integrations/[integrationId]/mail-connection/route.ts", import.meta.url), "utf8");
-const directoryRoute = readFileSync(new URL("../src/app/api/admin/integrations/[integrationId]/mail-directory/route.ts", import.meta.url), "utf8");
+const connectionRoute = readFileSync(new URL("../src/integrations/Mailsystem/Server/mail-connection.ts", import.meta.url), "utf8");
+const directoryRoute = readFileSync(new URL("../src/integrations/Mailsystem/Server/mail-directory.ts", import.meta.url), "utf8");
 
 test("Integration Manager owns Mail System lifecycle, credentials and automatic remote trust setup", () => {
   assert.match(managerPage, /Mail System Core URL/);

@@ -16,7 +16,8 @@ function normalizeManifest(manifest) {
   const contributions=manifest.contributions||{};
   if (typeof contributions !== "object" || Array.isArray(contributions)) return null;
   const pages=Array.isArray(contributions.adminPages)?contributions.adminPages:[];
-  if (!pages.every(p=>p&&typeof p==="object"&&typeof p.label==="string"&&p.label.trim()&&typeof p.route==="string"&&p.route===`/admin/integrations/${manifest.id}`&&typeof p.entrypoint==="string"&&Object.hasOwn(manifest.entrypoints,p.entrypoint)&&typeof p.permission==="string"&&/^[a-z][a-z0-9_.]+$/.test(p.permission))) return null;
+  if (!pages.every(p=>p&&typeof p==="object"&&typeof p.label==="string"&&p.label.trim()&&typeof p.route==="string"&&(p.route===`/admin/integrations/${manifest.id}`||p.route.startsWith(`/admin/integrations/${manifest.id}/`)&&p.route.slice(`/admin/integrations/${manifest.id}/`.length).split("/").every(segment=>/^[a-z0-9][a-z0-9-]*$/.test(segment)))&&typeof p.entrypoint==="string"&&Object.hasOwn(manifest.entrypoints,p.entrypoint)&&typeof p.permission==="string"&&/^[a-z][a-z0-9_.]+$/.test(p.permission))) return null;
+  if(new Set(pages.map(p=>p.route)).size!==pages.length)return null;
   const menus=Array.isArray(contributions.adminMenu)?contributions.adminMenu:[];
   if (!menus.every(m=>m&&typeof m==="object"&&typeof m.label==="string"&&m.label.trim()&&typeof m.route==="string"&&pages.some(p=>p.route===m.route)&&typeof m.permission==="string"&&/^[a-z][a-z0-9_.]+$/.test(m.permission))) return null;
   return Object.freeze({

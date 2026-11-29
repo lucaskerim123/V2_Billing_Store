@@ -23,7 +23,7 @@ export async function GET(req:Request){
    const connectionConfigured=manifest.id==="mailsystem"?Boolean(secure?.config?.mailSystemConnection?.encryptedApiKey):manifest.requiredEnvironment.every((key:string)=>Boolean(process.env[key]?.trim()));
    return {...manifest,state:{installed:row?.installed===true,enabled:row?.enabled===true,version:row?.version||manifest.version,updated_at:row?.updated_at||null},configured:manifest.requiredEnvironment.every((key:string)=>Boolean(process.env[key]?.trim())),connectionConfigured};
   });
-  const menu=integrations.filter(item=>item.state.enabled).flatMap(item=>item.contributions.adminMenu.map((entry:any)=>({...entry,integrationId:item.id})));
+  const menu=integrations.filter(item=>item.state.installed&&item.state.enabled).flatMap(item=>item.contributions.adminMenu.map((entry:any)=>({...entry,integrationId:item.id})));
   return Response.json({integrations,menu,summary:{installedCount:integrations.filter(item=>item.state.installed).length,installableCount:integrations.filter(item=>item.installable).length},permissions:{canView:hasIntegrationPermission(access,"integrations.view")||hasIntegrationPermission(access,"integrations.manage"),canManage:hasIntegrationPermission(access,"integrations.manage")}},{headers:{"cache-control":"no-store"}});
  }catch(error){return integrationErrorResponse(error,"Unable to load integrations.");}
 }

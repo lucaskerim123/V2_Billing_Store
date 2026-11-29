@@ -6,11 +6,11 @@ import {getBuiltinIntegration,canRunIntegration} from "@/lib/integrations/runtim
 import {hasIntegrationPermission} from "@/lib/integrations/admin-context";
 
 export const dynamic = "force-dynamic";
-export default async function IntegrationContributionPage({params}:{params:Promise<{moduleId:string}>}){
-  const {moduleId}=await params;
+export default async function IntegrationContributionPage({params}:{params:Promise<{moduleId:string;pagePath?:string[]}>}){
+  const {moduleId,pagePath=[]}=await params;
   const manifest=getBuiltinIntegration(moduleId);
-  const runtime=Object.values(INTEGRATION_PAGE_RUNTIME).find(page=>page.integrationId===moduleId);
-  if(!manifest||!runtime)notFound();
+  const runtime=INTEGRATION_PAGE_RUNTIME[["","admin","integrations",moduleId,...pagePath].join("/")];
+  if(!manifest||!runtime||runtime.integrationId!==moduleId)notFound();
   const cookieStore=await cookies();
   const db=createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,{
     cookies:{getAll(){return cookieStore.getAll()},setAll(values){try{values.forEach(({name,value,options})=>cookieStore.set(name,value,options))}catch{}}}
