@@ -15,8 +15,8 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "OrbitFS",
-  description: "OrbitFS is a modular system for files, profiles, workspaces, connected context and document workflows.",
+  title: "Incendiary Billing Centre",
+  description: "Incendiary Billing Centre — products, billing, subscriptions and customer account management.",
 };
 
 export const viewport: Viewport = {
