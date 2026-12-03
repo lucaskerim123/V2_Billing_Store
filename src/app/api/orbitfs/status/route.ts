@@ -16,13 +16,13 @@ export async function GET(req:Request){
  try{
   const auth=await currentUser(req),user=auth.user,db=createClient(url(),key(),{auth:{persistSession:false,autoRefreshToken:false}}),q=(p:any)=>Promise.resolve(p).catch((error:any)=>({data:[],error:{message:error?.message||String(error)}}));
   const bootstrap=new URL(req.url).searchParams.get("view")==="bootstrap";
-  const [customerResult,bindings,connections,installations,settings,masterAvailability]=await Promise.all([
+  const availabilityPromise=getLicenseMasterAvailability();
+  const [customerResult,bindings,connections,installations,settings]=await Promise.all([
    q(db.from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(user.id)).limit(1).maybeSingle()),
    q(db.from("license_bindings").select("*").eq("auth_user_id",user.id).is("archived_at",null).order("created_at",{ascending:false})),
    q(db.from("orbitfs_provider_connections").select("id,provider,status,provider_account_id,provider_account_name,team_id,scopes,token_expires_at,connected_at,refreshed_at,last_error,metadata").eq("auth_user_id",user.id).order("updated_at",{ascending:false})),
    q(db.from("orbitfs_installations").select("*").eq("auth_user_id",user.id).order("created_at",{ascending:false})),
-   q(db.from("orbitfs_release_system_settings").select("*").eq("id","primary").maybeSingle()),
-   getLicenseMasterAvailability()
+   q(db.from("orbitfs_release_system_settings").select("*").eq("id","primary").maybeSingle())
   ]);
   for(const [label,result] of [["customer",customerResult],["license bindings",bindings],["provider connections",connections],["installations",installations],["release settings",settings]] as const){
     if((result as any)?.error)throw Object.assign(new Error(`Could not load ${label}: ${(result as any).error.message||"database error"}`),{status:500});
@@ -35,21 +35,25 @@ export async function GET(req:Request){
       .map((row:any)=>String(row?.license_id||"").trim())
       .filter((licenseId:string)=>licenseId.length>0)
   )];
-  const masterLicenseResult=(customerNumber||linkedLicenseIds.length)?await masterLicenses("billing",customerNumber,linkedLicenseIds).catch((error:any)=>{throw Object.assign(new Error(`License Manager licence lookup failed: ${error?.message||String(error)}`),{status:502,code:"LICENSE_LOOKUP_FAILED"})}):{licenses:[]};
+  const masterLicensePromise=(customerNumber||linkedLicenseIds.length)?masterLicenses("billing",customerNumber,linkedLicenseIds).catch((error:any)=>{throw Object.assign(new Error(`License Manager licence lookup failed: ${error?.message||String(error)}`),{status:502,code:"LICENSE_LOOKUP_FAILED"})}):Promise.resolve({licenses:[]});
   const channelAccess=["stable"];
-  const installationRows=installations.data||[],masterLicensesRows=masterLicenseResult?.licenses||[];
+  const installationRows=installations.data||[];
   const preferredInstall=installationRows.find((x:any)=>String(x.component_key||"")==="orbitfs_base")||installationRows[0]||null;
   let channelDiscoveryError:string|null=null;
-  const discoveredChannels=bootstrap?[String(preferredInstall?.release_channel||"stable")]:await customerReleaseChannels(user.id,preferredInstall?.license_binding_id||null).catch((error:any)=>{
+  const channelPromise=bootstrap?Promise.resolve([String(preferredInstall?.release_channel||"stable")]):customerReleaseChannels(user.id,preferredInstall?.license_binding_id||null).catch((error:any)=>{
     channelDiscoveryError=String(error?.message||"License Manager channel lookup failed");
     return channelAccess;
   });
-  const allowedChannels=[...new Set(discoveredChannels.map((x:any)=>String(x)))];
-  if(!allowedChannels.length)allowedChannels.push("stable");
-  // Customer release presentation must remain visible even before Base is deployed.
-  // Execution is still blocked by the deployer until a compatible Base installation exists.
+  // The upstream API supports an all-channel lookup. Fetch each release type
+  // concurrently with entitlement discovery, but never return rows from channels
+  // that the customer is not allowed to see.
   const releaseTypes=["base","update"];
-  const remoteReleaseResults=bootstrap?[]:await Promise.all(allowedChannels.flatMap((channel:string)=>releaseTypes.map((type:string)=>masterReleases("orbitfs_base",channel,type,"billing",true).then((value:any)=>({ok:true,value,channel,type,error:null as string|null,code:null as string|null,status:null as number|null})).catch((error:any)=>({ok:false,value:{releases:[]},channel,type,error:String(error?.message||error),code:String(error?.code||"MASTER_RELEASE_LOOKUP_FAILED"),status:Number(error?.status)||null})))));
+  const catalogPromise=bootstrap?Promise.resolve([]):Promise.all(releaseTypes.map(type=>masterReleases("orbitfs_base","all",type,"billing",true).then((value:any)=>({ok:true,value,type,error:null as string|null,code:null as string|null,status:null as number|null})).catch((error:any)=>({ok:false,value:{releases:[]},type,error:String(error?.message||error),code:String(error?.code||"MASTER_RELEASE_LOOKUP_FAILED"),status:Number(error?.status)||null}))));
+  const [masterLicenseResult,discoveredChannels,catalogResults,masterAvailability]=await Promise.all([masterLicensePromise,channelPromise,catalogPromise,availabilityPromise]);
+  const masterLicensesRows=masterLicenseResult?.licenses||[];
+  const allowedChannels=[...new Set<string>(discoveredChannels.map((x:any)=>String(x)))];
+  if(!allowedChannels.length)allowedChannels.push("stable");
+  const remoteReleaseResults=allowedChannels.flatMap(channel=>catalogResults.map(result=>({...result,channel,value:{releases:(result.value?.releases||[]).filter((row:any)=>String(row.channel||"stable")===channel&&String(row.release_type||"")===result.type)}})));
   const releaseDiscoveryAvailable=!bootstrap&&!channelDiscoveryError&&remoteReleaseResults.every((x:any)=>x.ok===true)&&masterAvailability.reachable===true&&masterAvailability.releaseAuthorityAvailable===true;
   // Keep per-channel discovery separate so another channel/type cannot
   // create a false "no newer Base release" result for this installation.
@@ -66,11 +70,11 @@ export async function GET(req:Request){
   // Base query failure cannot silently disable an already listed Update.
   const updateReleaseDiscoveryByChannel=Object.fromEntries(allowedChannels.map((channel:string)=>{
     const result=remoteReleaseResults.find((x:any)=>x.type==="update"&&x.channel===channel);
-    return [channel,{available:!bootstrap&&result?.ok===true&&masterAvailability.reachable===true&&masterAvailability.releaseAuthorityAvailable===true,
-      error:result?.ok===false?String(result.error||"License Manager Update lookup failed"):null}];
+    return [channel,{available:!bootstrap&&!channelDiscoveryError&&result?.ok===true&&masterAvailability.reachable===true&&masterAvailability.releaseAuthorityAvailable===true,
+      error:channelDiscoveryError||(result?.ok===false?String(result.error||"License Manager Update lookup failed"):null)}];
   }));
   const updateReleaseDiscoveryAvailable=Object.values(updateReleaseDiscoveryByChannel).every((x:any)=>x.available===true);
-  const updateReleaseDiscoveryError=remoteReleaseResults.filter((x:any)=>x.type==="update"&&!x.ok).map((x:any)=>`${x.channel}: ${x.error}`).join("; ")||null;
+  const updateReleaseDiscoveryError=channelDiscoveryError||remoteReleaseResults.filter((x:any)=>x.type==="update"&&!x.ok).map((x:any)=>`${x.channel}: ${x.error}`).join("; ")||null;
   const masterReleaseRows=remoteReleaseResults.flatMap((x:any)=>x?.value?.releases||[]);
   const customerMasterLicenses=masterLicensesRows.filter((x:any)=>!["terminated","expired"].includes(canonicalLicenseStatus(x)));
   let connectionRows=(connections.data||[]).map((x:any)=>({...x,metadata:{...(x.metadata||{})}}));
@@ -164,7 +168,7 @@ export async function GET(req:Request){
   }
   // Billing owns the final customer-facing presentation for both Base and Update.
   // Technical approval, publication and manifest contents remain with License Manager.
-  const publishedIds=masterReleaseRows.filter((r:any)=>String(r.status||"")==="published").map((r:any)=>String(r.id));
+  const publishedIds=masterReleaseRows.filter((r:any)=>String(r.status||"")==="published"&&!r.archived_at).map((r:any)=>String(r.id));
   let presentationOverrides:any[]=[];
   if(publishedIds.length){const result=await q(db.from("orbitfs_release_presentation_overrides").select("*").in("release_id",publishedIds));presentationOverrides=result.data||[];}
   const presentationMap=new Map(presentationOverrides.map((o:any)=>[String(o.release_id),o]));
