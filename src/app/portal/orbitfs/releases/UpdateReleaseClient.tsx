@@ -344,7 +344,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     try{
       const res=await fetch("/api/orbitfs/installations/"+install.id+"/deploy",{
         method:"POST",
-        headers:{...(await headers()),"content-type":"application/json"},
+        headers:{...(await headers()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},
         body:JSON.stringify({action:"update",version:"update:"+version,releaseId,channel})
       });
       const response=await res.json().catch(()=>({}));
@@ -380,7 +380,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     try{
       const res=await fetch("/api/orbitfs/installations/"+install.id+"/deploy",{
         method:"POST",
-        headers:{...(await headers()),"content-type":"application/json"},
+        headers:{...(await headers()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},
         body:JSON.stringify({action:"update",version:"update:"+appliedVersion,releaseId,channel:appliedChannel,reason:"repair_reapply"})
       });
       const response=await res.json().catch(()=>({}));
@@ -418,7 +418,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     requestInFlight.current=true;
     try{
       const res=await fetch("/api/orbitfs/installations/"+install.id+"/rollback-update",{
-        method:"POST",headers:{...(await headers()),"content-type":"application/json"},
+        method:"POST",headers:{...(await headers()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},
         body:JSON.stringify({reason})
       });
       const response=await res.json().catch(()=>({}));

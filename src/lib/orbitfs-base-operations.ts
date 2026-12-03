@@ -1,9 +1,9 @@
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
-import {runCustomerDeployer} from "@/lib/orbitfs-customer-deployer";
+import {runCustomerDeployer,rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
 import type {DeployAction} from "@/lib/orbitfs-deployment";
 
-export type BaseLifecycleAction=Extract<DeployAction,"deploy"|"base_update"|"redeploy"|"rollback">;
+export type BaseLifecycleAction=DeployAction|"update_rollback";
 
 const ACTIVE_STATES=["requested","authorising","validated","deploying","migrating","verifying","promoting"] as const;
 const STALE_AFTER_MS=30*60*1000;
@@ -124,7 +124,8 @@ export async function runBaseLifecycleOperation(input:{
 
   try{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
-    const installation=await runCustomerDeployer(install,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
+    const freshInstall=await currentInstallation(String(install.id));
+    const installation=action==="update_rollback"?await rollbackCustomerUpdate(freshInstall,String(input.reason||"")):await runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
       const progressPatch:any={state,detail:{...(operation?.detail||{}),...detail}};
       if(detail && typeof detail==="object"){
         if("deploymentId" in detail)progressPatch.vercel_deployment_id=(detail as any).deploymentId||null;
@@ -157,7 +158,7 @@ export async function runBaseLifecycleOperation(input:{
         error_code:code,
         error_detail:detail,
         completed_at:new Date().toISOString(),
-        result:{recovery:error?.recovery||null}
+        result:{recovery:error?.updateRecovery||error?.recovery||null}
       });
     }catch{}
     throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code});

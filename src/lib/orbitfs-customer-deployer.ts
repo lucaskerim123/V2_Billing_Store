@@ -1432,6 +1432,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     let engineAttempted=false;
     let databaseResult:any=null;
     try{
+      await progress?.("migrating",{releaseId:String(release.id),components});
       if(releaseHasDatabasePackageContract(release)){
         let baseDatabaseResult:any=null;
         let engineDatabaseResult:any=null;
@@ -1444,6 +1445,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       }
       await event(install,"update.database.completed","ok","Update database migration check completed",{releaseId:release.id,releaseVersion:release.version,databaseMigrations:databaseResult});
 
+      await progress?.("deploying",{releaseId:String(release.id),components});
       if(appliesBase&&panel){
         await event(install,"update.base.started","info","Updater is applying the authorized Base file patch to the existing Base project",{releaseId:release.id,releaseVersion:release.version});
         basePatchAttempted=true;
@@ -1458,6 +1460,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
         await event(install,"update.engine.completed","ok","Shared Engine Host/addon update completed",{releaseId:release.id,releaseVersion:release.version,engineDeploymentId:engineResult?.deploymentId||null});
       }
 
+      await progress?.("verifying",{releaseId:String(release.id),components});
       await event(install,"update.recording","info","Recording successful deployed-system Update and reporting to License Manager",{releaseId:release.id,releaseVersion:release.version});
       const appliedAt=new Date().toISOString();
       const declaredComponentVersions=bundle.componentVersions&&typeof bundle.componentVersions==="object"&&!Array.isArray(bundle.componentVersions)?bundle.componentVersions:{};

@@ -1,5 +1,6 @@
 import {httpError,loadInstallation,requireOrbitUser} from "@/lib/orbitfs-deployment";
-import {rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
+import {randomUUID} from "node:crypto";
+import {baseIdempotencyKey,runBaseLifecycleOperation} from "@/lib/orbitfs-base-operations";
 
 export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
   try{
@@ -9,7 +10,8 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const body=await req.json().catch(()=>({}));
     const reason=String(body?.reason||"").trim();
     if(!reason)throw Object.assign(new Error("A rollback reason is required"),{status:400});
-    const installation=await rollbackCustomerUpdate(install,reason);
-    return Response.json({ok:true,installation},{headers:{"cache-control":"no-store"}});
+    const idempotencyKey=baseIdempotencyKey(req,body,false)||`legacy-${randomUUID()}`;
+    const result=await runBaseLifecycleOperation({install,action:"update_rollback",reason,idempotencyKey});
+    return Response.json({ok:true,...result},{headers:{"cache-control":"no-store"}});
   }catch(error){return httpError(error)}
 }
