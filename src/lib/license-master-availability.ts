@@ -5,7 +5,7 @@ type FulfillmentMode="automatic"|"manual"|"paused";
 
 function scalar(v:any){return v&&typeof v==="object"&&"value" in v?v.value:v}
 
-export async function getLicenseMasterAvailability(){
+export async function getLicenseMasterAvailability(options:{interactive?:boolean}={}){
   let settings:any={};
   try{
     const db=licenseDb();
@@ -35,8 +35,9 @@ export async function getLicenseMasterAvailability(){
     // Health is read-only. Retry a transient 503/timeout once before
     // classifying the remote authority as unreachable. No fail-open:
     // a second failed read still blocks all mutations and deployments.
+    const interactivePulse=options.interactive?masterPulseState().catch(()=>null):null;
     let health=await masterHealthState();
-    if(!health?.reachable){
+    if(!health?.reachable&&!options.interactive){
       health=await masterHealthState();
     }
     if(!health?.reachable){
@@ -45,7 +46,7 @@ export async function getLicenseMasterAvailability(){
     }
     let pulse:any={};
     if(health.external_authority_online!==false){
-      try{pulse=await masterPulseState()}catch{}
+      try{pulse=interactivePulse?await interactivePulse:await masterPulseState()}catch{}
     }
     const authority={
       system_enabled:health.external_authority_online!==false,
@@ -53,13 +54,20 @@ export async function getLicenseMasterAvailability(){
       release_system_enabled:health.capabilities?.releases!==false,
       deployment_enabled:health.capabilities?.deployment!==false,
       maintenance_mode:Boolean(health.maintenance_mode),
-      ...(pulse?.authority||{})
+      ...(pulse?.authority||{}),
+      // A stale or inconsistent pulse must not override restrictive health state.
+      ...(health.external_authority_online===false?{system_enabled:false}:{}),
+      ...(health.licensing_enabled===false?{licensing_enabled:false}:{}),
+      ...(health.maintenance_mode===true?{maintenance_mode:true}:{}),
+      ...(health.capabilities?.releases===false?{release_system_enabled:false}:{}),
+      ...(health.capabilities?.deployment===false?{deployment_enabled:false}:{})
     };
     const restricted=!authority.system_enabled||!authority.licensing_enabled||Boolean(authority.maintenance_mode);
     const reason=Boolean(authority.maintenance_mode)?"maintenance":!authority.system_enabled?"api_disabled":!authority.licensing_enabled?"licensing_disabled":"online";
     const effectiveMode:FulfillmentMode=configuredMode==="paused"?"paused":configuredMode==="manual"?"manual":restricted&&pauseRestricted?"manual":"automatic";
     const releaseAuthorityAvailable=!restricted&&authority.release_system_enabled!==false;
-    const deploymentAuthorityAvailable=!restricted&&authority.deployment_enabled!==false;
+    const pulseVerified=Boolean(pulse?.authority&&typeof pulse.authority.deployment_enabled==="boolean");
+    const deploymentAuthorityAvailable=!restricted&&authority.deployment_enabled!==false&&pulseVerified;
     const baseDeploymentAvailable=deploymentAuthorityAvailable&&(pulse?.authority?.base_deployment_enabled!==false);
     const updateDeploymentAvailable=deploymentAuthorityAvailable&&(pulse?.authority?.update_deployment_enabled!==false);
     const rollbackAvailable=deploymentAuthorityAvailable&&(pulse?.authority?.rollback_enabled!==false);
