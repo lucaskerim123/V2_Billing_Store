@@ -12,3 +12,5 @@ assert.doesNotThrow(()=>assertFreshDatabaseTarget({migration_table_exists:false,
 assert.doesNotThrow(()=>assertFreshDatabaseTarget({migration_table_exists:true,orbitfs_tables_exist:true},{id:"exact"}));
 assert.throws(()=>assertFreshDatabaseTarget({migration_table_exists:true,orbitfs_tables_exist:true},null),{code:"BASE_DATABASE_ALREADY_INITIALIZED"});
 assert.throws(()=>assertFreshDatabaseTarget({},null),{code:"BASE_DATABASE_PREFLIGHT_FAILED"});
+
+assert.doesNotThrow(()=>assertInitializedBaseArtifact(install,{...release,source_commit:undefined,source_sha:'abc'}));

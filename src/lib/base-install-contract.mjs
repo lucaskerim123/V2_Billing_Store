@@ -9,7 +9,7 @@ export function resolveInitializedBaseRelease(install,requestedId,requestedVersi
 }
 export function assertInitializedBaseArtifact(install,release){
   resolveInitializedBaseRelease(install,release.id,release.version,release.channel);
-  if(value(install.release_sha256).toLowerCase()!==value(release.checksum||release.sha256).toLowerCase()||value(install.release_source_commit)!==value(release.source_commit||release.sourceCommit))conflict("The approved application artifact does not match the initialized database release.","BASE_DATABASE_RELEASE_MISMATCH");
+  if(value(install.release_sha256).toLowerCase()!==value(release.checksum||release.sha256).toLowerCase()||value(install.release_source_commit)!==value(release.source_sha||release.source_commit||release.sourceCommit||release.manifest?.sourceCommit))conflict("The approved application artifact does not match the initialized database release.","BASE_DATABASE_RELEASE_MISMATCH");
 }
 export function assertFreshDatabaseTarget(observation,matchingMarker){
   if(typeof observation?.migration_table_exists!=="boolean"||typeof observation?.orbitfs_tables_exist!=="boolean")conflict("Could not verify the target database schema. No snapshot was applied.","BASE_DATABASE_PREFLIGHT_FAILED");
