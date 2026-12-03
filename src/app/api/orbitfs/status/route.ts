@@ -16,7 +16,7 @@ export async function GET(req:Request){
  try{
   const auth=await currentUser(req),user=auth.user,db=createClient(url(),key(),{auth:{persistSession:false,autoRefreshToken:false}}),q=(p:any)=>Promise.resolve(p).catch((error:any)=>({data:[],error:{message:error?.message||String(error)}}));
   const bootstrap=new URL(req.url).searchParams.get("view")==="bootstrap";
-  const availabilityPromise=getLicenseMasterAvailability();
+  const availabilityPromise=getLicenseMasterAvailability({interactive:true});
   const [customerResult,bindings,connections,installations,settings]=await Promise.all([
    q(db.from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(user.id)).limit(1).maybeSingle()),
    q(db.from("license_bindings").select("*").eq("auth_user_id",user.id).is("archived_at",null).order("created_at",{ascending:false})),
