@@ -7,6 +7,7 @@ import {licenseDb} from "@/lib/license-api";
 import {masterDownloadReleaseArtifact,masterExecuteDeployment,masterReleases,masterRequest,type MasterDeploymentResult} from "@/lib/master-api";
 import {releaseDatabasePackageReferences,releaseHasDatabasePackageContract,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
 import {billingOrbitfsConfig,configureVercel,resolveProductionUrl,refreshBasePanelUrlEnv,ensureSelectedBaseVercelAliasOnDeployment,checkPublicPanelHealth,ensureStandardPanelProtection,customerInstallationDbSecret,customerVercelCredentials,ensureVercelProject,ensureCustomerDatabaseRuntimeAccess,event,requireSystem,supabaseApi,vercelApi,type DeployAction} from "@/lib/orbitfs-deployment";
+import {resolveInitializedBaseRelease,assertInitializedBaseArtifact} from "@/lib/base-install-contract.mjs";
 import {customerReleaseChannels} from "@/lib/orbitfs-release-channels";
 import {reportDevPanelReleaseEvent} from "@/lib/dev-panel-events";
 import {errorMessage} from "@/lib/error-message";
@@ -1302,9 +1303,10 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
 
   // Redeploy always resolves the currently published Base for the selected channel.
   // Rollback is the only Base action allowed to restore an approved historical artifact.
-  const effectiveReleaseId=action==="redeploy"?undefined:releaseId;
+  const effectiveReleaseId=action==="deploy"?resolveInitializedBaseRelease(install,releaseId,version,requestedChannel):action==="redeploy"?undefined:releaseId;
   const effectiveVersion=action==="redeploy"?undefined:version;
   const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId);
+  if(action==="deploy")assertInitializedBaseArtifact(install,release);
   // Authorization must succeed before touching the customer's deployment.
   // Persist the authoritative rejection code so a refresh explains the failed
   // preflight instead of leaving an ambiguous, apparently running Update.
@@ -1534,10 +1536,10 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       throw Object.assign(updateError instanceof Error?updateError:new Error(errorMessage(updateError,"Update failed")),{updateRecovery:recovery});
     }
   }
+  const parsed=await readBasePackage(release);
   if(action==="deploy"&&!install.vercel_project_id)install=await ensureVercelProject(install);
   if(!install.vercel_project_id)fail("Customer Vercel project is unavailable for this deployment action",409,"BASE_PROJECT_NOT_FOUND");
   await ensureStandardPanelProtection(install);
-  const parsed=await readBasePackage(release);
   const packageDatabaseSchema=String((parsed.pkg as any).databaseSchemaVersion||(parsed.pkg as any).releaseInfo?.databaseSchemaVersion||release.manifest?.databaseSchemaVersion||"").trim();
   let redeployMigrations:any=null;
   if(action==="redeploy"&&install.database_initialized_at){

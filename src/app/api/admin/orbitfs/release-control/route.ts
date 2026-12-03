@@ -1,12 +1,13 @@
 import {masterRequest} from "@/lib/master-api";
 import {licenseDb} from "@/lib/license-api";
-import {httpError,requireOrbitAdmin} from "@/lib/orbitfs-deployment";
+import {httpError,requireOrbitAdminManage} from "@/lib/orbitfs-deployment";
+import {assertCustomerPublicationReady} from "@/lib/orbitfs-publication";
 import {reportDevPanelReleaseEvent} from "@/lib/dev-panel-events";
 
 const allowed=new Set(["publish","republish","withdraw","archive","restore","revert","promote","revise","return_to_dev","delete_billing_copy","delete_return_to_dev"]);
 export async function POST(req:Request){
   try{
-    await requireOrbitAdmin(req);
+    await requireOrbitAdminManage(req);
     const body=await req.json().catch(()=>({}));
     const id=String(body.releaseId||body.id||"").trim();
     const action=String(body.action||"").trim().toLowerCase();
@@ -72,6 +73,7 @@ export async function POST(req:Request){
       const panelReport=await reportDevPanelReleaseEvent({eventId:`${releaseType}-${action}:${id}:${occurredAt}`,eventType:action==="revert"?"reverted":"archived",releaseId:id,releaseVersion:String(release.version||""),releaseType,channel:String(release.channel||"stable"),reason,archived:true,status:"completed",occurredAt,sourceSystem:"billing_store"}).catch((error:any)=>({ok:false,error:error?.message||"Dev Panel event report failed"}));
       return Response.json({...archived,devPanelRecorded:panelReport?.ok===true,devPanelWarning:panelReport?.ok===true?null:(panelReport?.error||panelReport?.reason||"Dev Panel event history was not recorded")},{headers:{"cache-control":"no-store"}});
     }
+    if(action==="publish"||action==="republish")await assertCustomerPublicationReady(id);
     const payload:any={action};
     if(action==="promote")payload.target_channel=String(body.targetChannel||body.target_channel||"").trim().toLowerCase();
     if(action==="revise"){for(const key of ["title","description","changelog","customer_notes","internal_notes","severity","required","rollout","minimum_version","rollback_version"]){if(Object.prototype.hasOwnProperty.call(body,key))payload[key]=body[key];}}

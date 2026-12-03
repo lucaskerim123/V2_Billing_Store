@@ -3,9 +3,12 @@ import {errorMessage} from "@/lib/error-message";
 import {gunzipSync} from "node:zlib";
 import {licenseDb} from "@/lib/license-api";
 import {serviceRpc,userFromToken,userRpc} from "@/lib/paymentServer";
-import {masterDownloadReleaseArtifact,masterInstallationPanelDomain,masterReleases} from "@/lib/master-api";
+import {masterDownloadReleaseArtifact,masterInstallationPanelDomain,masterReleases,masterExecuteDeployment} from "@/lib/master-api";
 import {releaseHasDatabasePackageContract,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
 import {requireLicenseMasterForDeployment,requireLicenseMasterForMutation} from "@/lib/license-master-availability";
+
+import {customerReleaseChannels} from "@/lib/orbitfs-release-channels";
+import {assertFreshDatabaseTarget,assertInitializedBaseArtifact} from "@/lib/base-install-contract.mjs";
 
 const SUPABASE_API="https://api.supabase.com/v1";
 const VERCEL_API="https://api.vercel.com";
@@ -524,9 +527,20 @@ async function assertSupabaseProjectReady(install:any){
 }
 export async function initializeSupabaseDatabase(install:any,releaseId?:string){
   await requireSystem("deploy");if(!install.supabase_project_ref)throw Object.assign(new Error("Choose a customer Supabase project first"),{status:409});
-  const channel=String(install.release_channel||"stable"),releaseRows=await masterReleases("orbitfs_base",channel,"base","deployer"),published=(releaseRows?.releases||[]).filter((r:any)=>String(r.status||"").toLowerCase()==="published"&&String(r.review_status||"").toLowerCase()==="approved"),release=releaseId?published.find((r:any)=>String(r.id)===releaseId):published[0];
+  if(install.vercel_deployment_id||install.state==="ready")throw Object.assign(new Error("An existing Base installation must use the update or recovery flow."),{status:409,code:"BASE_ALREADY_DEPLOYED"});
+  const channel=String(install.release_channel||"stable").trim().toLowerCase();
+  const binding=await licenseDb().from("license_bindings").select("license_id").eq("id",String(install.license_binding_id||"")).eq("auth_user_id",String(install.auth_user_id)).eq("license_product_key","orbitfs_base").is("archived_at",null).maybeSingle();
+  if(binding.error)throw binding.error;
+  const licenseId=String(binding.data?.license_id||"").trim();
+  if(!licenseId||!install.installation_id)throw Object.assign(new Error("An authoritative Base licence binding is required before database initialization."),{status:409,code:"LICENSE_BINDING_REQUIRED"});
+  if(!(await customerReleaseChannels(String(install.auth_user_id),install.license_binding_id)).includes(channel))throw Object.assign(new Error("Release channel is not available for this installation."),{status:403});
+  const selectedId=releaseId||(install.database_initialized_at?String(install.release_id||""):undefined);
+  const releaseRows=await masterReleases("orbitfs_base",channel,"base","deployer",true,false),published=(releaseRows?.releases||[]).filter((r:any)=>String(r.status||"").toLowerCase()==="published"&&String(r.review_status||"").toLowerCase()==="approved"&&!r.archived_at),release=selectedId?published.find((r:any)=>String(r.id)===selectedId):published[0];
   if(!release?.id)throw Object.assign(new Error(releaseId?"Selected Base release is no longer published in License Master":"No published Base release is available for this channel"),{status:409});
   if(String(release.channel||channel)!==channel)throw Object.assign(new Error("Selected Base release does not match the installation release channel"),{status:409});
+  if(install.database_initialized_at)assertInitializedBaseArtifact(install,release);
+  const authorization=await masterExecuteDeployment({action:"deploy",phase:"authorize",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId,channel,productVersion:String(release.version)});
+  if(!authorization?.ok)throw Object.assign(new Error("License Manager did not authorize Base initialization."),{status:403,code:"BASE_INITIALIZATION_NOT_AUTHORIZED"});
   const accessContract=databaseRuntimeAccessContract(release);
   await assertSupabaseProjectReady(install);
   const releaseSchema=String(release.manifest?.databaseSchemaVersion||release.manifest?.releaseInfo?.databaseSchemaVersion||"").trim();
@@ -610,19 +624,21 @@ insert into storage.buckets(id,name,public,file_size_limit) values ('orbitfs-fil
     "end",
     "$$;"
   ].join("\n");
-  const installSql=`BEGIN;\n${legacyRlsCompatPrelude}\n${sql}\n${legacyRlsCompatCleanup}\n${runtimeSql}\nCOMMIT;`;
+  const freshTargetGuard=`select pg_advisory_xact_lock(hashtext('orbitfs-base-initialize')); do $ begin if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','private') and c.relkind in ('r','p') and left(c.relname,8)='orbitfs_') then raise exception 'Existing OrbitFS schema: snapshot replay prohibited'; end if; end $;`;
+  const installSql=`BEGIN;\n${freshTargetGuard}\n${legacyRlsCompatPrelude}\n${sql}\n${legacyRlsCompatCleanup}\n${runtimeSql}\nCOMMIT;`;
   try{
     const queryPath=`/projects/${install.supabase_project_ref}/database/query`;
     // A previous attempt can commit the immutable Base snapshot and then fail
     // during the HTTP runtime-secret preflight. Never replay that snapshot into
     // a customer database when its exact migration is already recorded.
-    const existsResult=await supabaseApi(install.auth_user_id,queryPath,{method:"POST",body:JSON.stringify({query:"select to_regclass('public.orbitfs_schema_migrations') is not null as migration_table_exists;"})});
+    const existsResult=await supabaseApi(install.auth_user_id,queryPath,{method:"POST",body:JSON.stringify({query:"select to_regclass('public.orbitfs_schema_migrations') is not null as migration_table_exists, exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','private') and c.relkind in ('r','p') and left(c.relname,8)='orbitfs_') as orbitfs_tables_exist;"})});
     const existsRow=Array.isArray(existsResult)?existsResult[0]:existsResult?.data?.[0]||existsResult?.result?.[0]||existsResult;
     let existingBaseMigration:any=null;
     if(existsRow?.migration_table_exists===true){
       const previous=await supabaseApi(install.auth_user_id,queryPath,{method:"POST",body:JSON.stringify({query:`select migration_id,sha256,source_file,release_id,release_version from public.orbitfs_schema_migrations where migration_id='${safe(baseMigrationId)}' limit 1;`})});
       existingBaseMigration=Array.isArray(previous)?previous[0]||null:previous?.data?.[0]||previous?.result?.[0]||null;
     }
+    assertFreshDatabaseTarget(existsRow,existingBaseMigration);
     if(existingBaseMigration&&(
       String(existingBaseMigration.sha256)!==schemaAsset.sha256||
       String(existingBaseMigration.source_file)!==schemaAsset.path||

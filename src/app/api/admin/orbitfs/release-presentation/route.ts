@@ -1,13 +1,13 @@
 import {masterRequest} from "@/lib/master-api";
 import {licenseDb} from "@/lib/license-api";
-import {httpError,requireOrbitAdmin} from "@/lib/orbitfs-deployment";
+import {httpError,requireOrbitAdminManage} from "@/lib/orbitfs-deployment";
 
 const presentation=new Set(["title","description","changelog","customer_notes"]);
 const updateOnly=new Set(["internal_notes","severity","required","rollout","minimum_version","rollback_version"]);
 
 export async function PATCH(req:Request){
   try{
-    await requireOrbitAdmin(req);
+    await requireOrbitAdminManage(req);
     const body=await req.json().catch(()=>({}));
     const id=String(body.releaseId||body.id||"").trim();
     if(!id)throw Object.assign(new Error("Release ID is required"),{status:400});
