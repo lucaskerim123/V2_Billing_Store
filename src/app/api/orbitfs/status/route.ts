@@ -8,6 +8,7 @@ import {canonicalLicenseStatus} from "@/lib/license-status";
 import {billingCustomerUserFilter} from "@/lib/billing-customer-identity.mjs";
 
 export const dynamic="force-dynamic";
+export const maxDuration=60;
 const url=()=>String(process.env.NEXT_PUBLIC_SUPABASE_URL||"");
 const key=()=>String(process.env.SUPABASE_SERVICE_ROLE_KEY||process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||"");
 
@@ -15,12 +16,18 @@ async function currentUser(req:Request){const token=(req.headers.get("authorizat
 export async function GET(req:Request){
  try{
   const auth=await currentUser(req),user=auth.user,db=createClient(url(),key(),{auth:{persistSession:false,autoRefreshToken:false}}),q=(p:any)=>Promise.resolve(p).catch((error:any)=>({data:[],error:{message:error?.message||String(error)}}));
-  const bootstrap=new URL(req.url).searchParams.get("view")==="bootstrap";
+  const view=new URL(req.url).searchParams.get("view");
+  const bootstrap=view==="bootstrap",catalogOnly=view==="catalog";
   const availabilityPromise=getLicenseMasterAvailability({interactive:true});
+  // The upstream API supports an all-channel lookup. Fetch each release type
+  // concurrently with entitlement discovery, but never return rows from channels
+  // that the customer is not allowed to see.
+  const releaseTypes=["base","update"];
+  const catalogPromise=bootstrap?Promise.resolve([]):Promise.all(releaseTypes.map(type=>masterReleases("orbitfs_base","all",type,"billing",true).then((value:any)=>({ok:true,value,type,error:null as string|null,code:null as string|null,status:null as number|null})).catch((error:any)=>({ok:false,value:{releases:[]},type,error:String(error?.message||error),code:String(error?.code||"MASTER_RELEASE_LOOKUP_FAILED"),status:Number(error?.status)||null}))));
   const [customerResult,bindings,connections,installations,settings]=await Promise.all([
-   q(db.from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(user.id)).limit(1).maybeSingle()),
-   q(db.from("license_bindings").select("*").eq("auth_user_id",user.id).is("archived_at",null).order("created_at",{ascending:false})),
-   q(db.from("orbitfs_provider_connections").select("id,provider,status,provider_account_id,provider_account_name,team_id,scopes,token_expires_at,connected_at,refreshed_at,last_error,metadata").eq("auth_user_id",user.id).order("updated_at",{ascending:false})),
+   catalogOnly?Promise.resolve({data:null,error:null}):q(db.from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(user.id)).limit(1).maybeSingle()),
+   catalogOnly?Promise.resolve({data:[],error:null}):q(db.from("license_bindings").select("*").eq("auth_user_id",user.id).is("archived_at",null).order("created_at",{ascending:false})),
+   catalogOnly?Promise.resolve({data:[],error:null}):q(db.from("orbitfs_provider_connections").select("id,provider,status,provider_account_id,provider_account_name,team_id,scopes,token_expires_at,connected_at,refreshed_at,last_error,metadata").eq("auth_user_id",user.id).order("updated_at",{ascending:false})),
    q(db.from("orbitfs_installations").select("*").eq("auth_user_id",user.id).order("created_at",{ascending:false})),
    q(db.from("orbitfs_release_system_settings").select("*").eq("id","primary").maybeSingle())
   ]);
@@ -35,7 +42,7 @@ export async function GET(req:Request){
       .map((row:any)=>String(row?.license_id||"").trim())
       .filter((licenseId:string)=>licenseId.length>0)
   )];
-  const masterLicensePromise=(customerNumber||linkedLicenseIds.length)?masterLicenses("billing",customerNumber,linkedLicenseIds).catch((error:any)=>{throw Object.assign(new Error(`License Manager licence lookup failed: ${error?.message||String(error)}`),{status:502,code:"LICENSE_LOOKUP_FAILED"})}):Promise.resolve({licenses:[]});
+  const masterLicensePromise=(!catalogOnly&&(customerNumber||linkedLicenseIds.length))?masterLicenses("billing",customerNumber,linkedLicenseIds).catch((error:any)=>{throw Object.assign(new Error(`License Manager licence lookup failed: ${error?.message||String(error)}`),{status:502,code:"LICENSE_LOOKUP_FAILED"})}):Promise.resolve({licenses:[]});
   const channelAccess=["stable"];
   const installationRows=installations.data||[];
   const preferredInstall=installationRows.find((x:any)=>String(x.component_key||"")==="orbitfs_base")||installationRows[0]||null;
@@ -44,11 +51,6 @@ export async function GET(req:Request){
     channelDiscoveryError=String(error?.message||"License Manager channel lookup failed");
     return channelAccess;
   });
-  // The upstream API supports an all-channel lookup. Fetch each release type
-  // concurrently with entitlement discovery, but never return rows from channels
-  // that the customer is not allowed to see.
-  const releaseTypes=["base","update"];
-  const catalogPromise=bootstrap?Promise.resolve([]):Promise.all(releaseTypes.map(type=>masterReleases("orbitfs_base","all",type,"billing",true).then((value:any)=>({ok:true,value,type,error:null as string|null,code:null as string|null,status:null as number|null})).catch((error:any)=>({ok:false,value:{releases:[]},type,error:String(error?.message||error),code:String(error?.code||"MASTER_RELEASE_LOOKUP_FAILED"),status:Number(error?.status)||null}))));
   const [masterLicenseResult,discoveredChannels,catalogResults,masterAvailability]=await Promise.all([masterLicensePromise,channelPromise,catalogPromise,availabilityPromise]);
   const masterLicensesRows=masterLicenseResult?.licenses||[];
   const allowedChannels=[...new Set<string>(discoveredChannels.map((x:any)=>String(x)))];
@@ -75,7 +77,7 @@ export async function GET(req:Request){
   }));
   const updateReleaseDiscoveryAvailable=Object.values(updateReleaseDiscoveryByChannel).every((x:any)=>x.available===true);
   const updateReleaseDiscoveryError=channelDiscoveryError||remoteReleaseResults.filter((x:any)=>x.type==="update"&&!x.ok).map((x:any)=>`${x.channel}: ${x.error}`).join("; ")||null;
-  const masterReleaseRows=remoteReleaseResults.flatMap((x:any)=>x?.value?.releases||[]);
+  const masterReleaseRows=remoteReleaseResults.flatMap((x:any)=>x?.value?.releases||[]).filter((r:any)=>String(r.status||"")==="published"&&String(r.review_status||"")==="approved"&&!r.archived_at);
   const customerMasterLicenses=masterLicensesRows.filter((x:any)=>!["terminated","expired"].includes(canonicalLicenseStatus(x)));
   let connectionRows=(connections.data||[]).map((x:any)=>({...x,metadata:{...(x.metadata||{})}}));
   const enrichedBindings=bindingRows.flatMap((b:any)=>{
@@ -128,17 +130,17 @@ export async function GET(req:Request){
   }
   const baseCandidates=enrichedBindings.filter((b:any)=>b?.license_product_key==="orbitfs_base"||b?.components?.orbitfs_base||b?.components?.orbitfs_panel);
   const base=baseCandidates.find((b:any)=>installationRows.some((x:any)=>String(x.license_binding_id)===String(b.id)))||baseCandidates[0]||enrichedBindings[0]||null;
-  const install=base?installationRows.find((x:any)=>String(x.license_binding_id)===String(base.id)):null;
+  const install=catalogOnly?preferredInstall:base?installationRows.find((x:any)=>String(x.license_binding_id)===String(base.id)):null;
   if(install?.vercel_project_id)connectionRows=connectionRows.map((x:any)=>x.provider==="vercel"?{...x,team_id:install.vercel_team_id||x.team_id,metadata:{...(x.metadata||{}),team_id:install.vercel_team_id||x.metadata?.team_id||null,team_locked:true}}:x);
-  if(install)await expireStaleBaseOperations(String(install.id));
-  const [eventRows,installReleaseRows,lifecycleRows,operationRows]=install?await Promise.all([
+  if(!catalogOnly&&install)await expireStaleBaseOperations(String(install.id));
+  const [eventRows,installReleaseRows,lifecycleRows,operationRows]=!catalogOnly&&install?await Promise.all([
     q(db.from("orbitfs_deployment_events").select("*").eq("installation_id",install.id).order("created_at",{ascending:false}).limit(40)),
     q(db.from("orbitfs_installation_releases").select("*").eq("installation_id",install.id).order("created_at",{ascending:false}).limit(40)),
     q(db.from("orbitfs_lifecycle_jobs").select("*").eq("installation_id",install.id).order("created_at",{ascending:false}).limit(20)),
     q(db.from("orbitfs_deployment_operations").select("*").eq("installation_id",install.id).order("created_at",{ascending:false}).limit(10))
   ]):[{data:[],error:null},{data:[],error:null},{data:[],error:null},{data:[],error:null}];
   const installHistory=installReleaseRows.data||[];
-  if(install){
+  if(!catalogOnly&&install){
     const metadata=install.metadata&&typeof install.metadata==="object"?{...install.metadata}:{};
     if(!metadata.appliedUpdate){
       // Recover an applied Update from successful execution history only if
@@ -191,6 +193,12 @@ export async function GET(req:Request){
   const s=settings.data||{},authority=masterAvailability.authority||{};
   const maintenanceMode=authority.maintenance_mode===true;
   const maintenanceMessage=String(masterAvailability.notice||"");
-  return Response.json({releaseCatalogLoading:bootstrap,lastCheckedAt:new Date().toISOString(),customer:{id:customer?.id||null,customer_id:customer?.customer_number||null,customer_number:customer?.customer_number||null,name:customer?.name||null,email:customer?.email||null},settings:{enabled:masterAvailability.reachable===true&&authority.system_enabled!==false,maintenance_mode:maintenanceMode,maintenance_message:maintenanceMessage,license_authority_available:masterAvailability.reachable===true&&masterAvailability.restricted!==true,release_authority_available:masterAvailability.releaseAuthorityAvailable===true,deployment_authority_available:masterAvailability.deploymentAuthorityAvailable===true,license_authority_reason:String(masterAvailability.reason||"unknown"),license_authority_notice:String(masterAvailability.notice||""),customer_deploy_enabled:masterAvailability.baseDeploymentAvailable===true,customer_base_updates_enabled:masterAvailability.baseDeploymentAvailable===true,customer_updates_enabled:masterAvailability.updateDeploymentAvailable===true,customer_rollbacks_enabled:masterAvailability.rollbackAvailable===true,customer_self_unlock_enabled:masterLicenseResult?.customer_self_unlock_enabled!==false,supabase_oauth_enabled:s.supabase_oauth_enabled!==false,vercel_oauth_enabled:s.vercel_oauth_enabled!==false,allow_existing_supabase_project:s.allow_existing_supabase_project!==false,allow_create_supabase_project:s.allow_create_supabase_project!==false,schema_version:s.schema_version||"1",release_channel:settingsChannels[0]||"stable",release_channels:settingsChannels,authority_source:"license_manager"},bindings:enrichedBindings,connections:connectionRows,installations:installationRows.map((row:any)=>install&&row.id===install.id?install:row),events:eventRows.data||[],lifecycleJobs:lifecycleRows.data||[],releases:installHistory,publishedReleases:publishedMaster,latestRelease:latestUpdate||latestBase,latestBase,latestUpdate,baseUpdateAvailable,baseUpdateStatus,base:{installed:install?{id:install.release_id||null,version:install.release_version||null,sourceSha:install.release_source_commit||null,projectId:install.vercel_project_id||null,deploymentId:install.vercel_deployment_id||null}:null,latest:latestBase,updateAvailable:baseUpdateAvailable,status:baseUpdateStatus},normalUpdate:{latest:latestUpdate,applied:install?.metadata?.appliedUpdate||null},activeOperation,operations:operationRows.data||[],releaseDiscoveryAvailable,baseReleaseDiscoveryByChannel,channelDiscoveryError,updateReleaseDiscoveryAvailable,updateReleaseDiscoveryError,updateReleaseDiscoveryByChannel,master:{licenses:masterLicensesRows,releases:masterReleaseRows}},{headers:{"cache-control":"no-store"}});
+  const response={releaseCatalogLoading:bootstrap,lastCheckedAt:new Date().toISOString(),customer:{id:customer?.id||null,customer_id:customer?.customer_number||null,customer_number:customer?.customer_number||null,name:customer?.name||null,email:customer?.email||null},settings:{enabled:masterAvailability.reachable===true&&authority.system_enabled!==false,maintenance_mode:maintenanceMode,maintenance_message:maintenanceMessage,license_authority_available:masterAvailability.reachable===true&&masterAvailability.restricted!==true,release_authority_available:masterAvailability.releaseAuthorityAvailable===true,deployment_authority_available:masterAvailability.deploymentAuthorityAvailable===true,license_authority_reason:String(masterAvailability.reason||"unknown"),license_authority_notice:String(masterAvailability.notice||""),customer_deploy_enabled:masterAvailability.baseDeploymentAvailable===true,customer_base_updates_enabled:masterAvailability.baseDeploymentAvailable===true,customer_updates_enabled:masterAvailability.updateDeploymentAvailable===true,customer_rollbacks_enabled:masterAvailability.rollbackAvailable===true,customer_self_unlock_enabled:masterLicenseResult?.customer_self_unlock_enabled!==false,supabase_oauth_enabled:s.supabase_oauth_enabled!==false,vercel_oauth_enabled:s.vercel_oauth_enabled!==false,allow_existing_supabase_project:s.allow_existing_supabase_project!==false,allow_create_supabase_project:s.allow_create_supabase_project!==false,schema_version:s.schema_version||"1",release_channel:settingsChannels[0]||"stable",release_channels:settingsChannels,authority_source:"license_manager"},bindings:enrichedBindings,connections:connectionRows,installations:installationRows.map((row:any)=>install&&row.id===install.id?install:row),events:eventRows.data||[],lifecycleJobs:lifecycleRows.data||[],releases:installHistory,publishedReleases:publishedMaster,latestRelease:latestUpdate||latestBase,latestBase,latestUpdate,baseUpdateAvailable,baseUpdateStatus,base:{installed:install?{id:install.release_id||null,version:install.release_version||null,sourceSha:install.release_source_commit||null,projectId:install.vercel_project_id||null,deploymentId:install.vercel_deployment_id||null}:null,latest:latestBase,updateAvailable:baseUpdateAvailable,status:baseUpdateStatus},normalUpdate:{latest:latestUpdate,applied:install?.metadata?.appliedUpdate||null},activeOperation,operations:operationRows.data||[],releaseDiscoveryAvailable,baseReleaseDiscoveryByChannel,channelDiscoveryError,updateReleaseDiscoveryAvailable,updateReleaseDiscoveryError,updateReleaseDiscoveryByChannel,master:{licenses:masterLicensesRows,releases:masterReleaseRows}};
+  if(catalogOnly){
+    // Catalog refreshes must never replace the account, licence or execution snapshot.
+    const {customer_self_unlock_enabled:_,...catalogSettings}=response.settings;
+    return Response.json({releaseCatalogLoading:false,lastCheckedAt:response.lastCheckedAt,settings:catalogSettings,publishedReleases:response.publishedReleases,latestRelease:latestUpdate||latestBase,latestBase,latestUpdate,baseUpdateAvailable,baseUpdateStatus,base:response.base,releaseDiscoveryAvailable,baseReleaseDiscoveryByChannel,channelDiscoveryError,updateReleaseDiscoveryAvailable,updateReleaseDiscoveryError,updateReleaseDiscoveryByChannel},{headers:{"cache-control":"no-store"}});
+  }
+  return Response.json(response,{headers:{"cache-control":"no-store"}});
  }catch(e:any){const status=Number(e?.status)||500;const code=String(e?.code||"ORBITFS_STATUS_FAILED");console.error("OrbitFS status request failed",{status,code});return Response.json({error:e?.message||"Could not load OrbitFS status",code},{status,headers:{"cache-control":"no-store"}})}
 }
