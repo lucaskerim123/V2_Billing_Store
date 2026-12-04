@@ -300,9 +300,9 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       let verified:any=null;
       for(let attempt=0;attempt<2;attempt++){
         const controller=new AbortController();
-        const timer=setTimeout(()=>controller.abort(),15000);
+        const timer=setTimeout(()=>controller.abort(),35000);
         try{
-          const response=await fetch("/api/orbitfs/status",{headers,cache:"no-store",signal:controller.signal});
+          const response=await fetch("/api/orbitfs/status?view=catalog",{headers,cache:"no-store",signal:controller.signal});
           const result=await response.json().catch(()=>({}));
           if(!response.ok){failure=apiError(result,"Could not verify published Base releases.");continue}
           const channel=String(install.release_channel||selectedChannel);
@@ -324,6 +324,9 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       // account/authority snapshot (which is separately checked by mutations).
       setD((current:any)=>current?{
         ...current,
+        settings:{...current.settings,...verified.settings},
+        lastCheckedAt:verified.lastCheckedAt,
+        releaseCatalogLoading:false,
         publishedReleases:verified.publishedReleases,
         latestRelease:verified.latestRelease,
         latestBase:verified.latestBase,
