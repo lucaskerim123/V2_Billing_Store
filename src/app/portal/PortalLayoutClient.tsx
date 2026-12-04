@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {hasValidOrbitLicence} from "@/lib/orbitfs-menu-eligibility.mjs";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {usePathname,useRouter} from "next/navigation";
 import {createClient} from "@/lib/supabase";
@@ -17,6 +18,7 @@ type NavItem={label:string;href:string;short:string};
 export default function PortalLayoutClient({children}:{children:React.ReactNode}){
  const sb=useMemo(()=>createClient(),[]),path=usePathname(),router=useRouter();
  const [d,setD]=useState<any>(),[enforcement,setEnforcement]=useState<any>({state:"active"}),[loggingOut,setLoggingOut]=useState(false),[mobileMenuOpen,setMobileMenuOpen]=useState(false),[activeTheme,setActiveTheme]=useState(String(themeDefaults.customer)),[portalBanner,setPortalBanner]=useState<PortalBannerConfig|null>(null);
+ const [orbitEligible,setOrbitEligible]=useState<boolean|null>(null);
  const lastEnforcementCheck=useRef(0),lastPulseRevision=useRef<number|null>(null),billingMenuRef=useRef<HTMLDetailsElement|null>(null),orbitfsMenuRef=useRef<HTMLDetailsElement|null>(null);
 
  useEffect(()=>{
@@ -82,6 +84,15 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
   void checkPulse();return()=>{alive=false;if(timer)clearTimeout(timer)};
  },[]);
 
+ useEffect(()=>{
+  if(!d?.user)return;
+  let alive=true;
+  async function check(){
+   setOrbitEligible(null);
+   try{const {data:{session}}=await sb.auth.getSession();if(!session?.access_token)throw new Error("No session");const response=await fetch("/api/orbitfs/status?view=bootstrap",{headers:{authorization:"Bearer "+session.access_token},cache:"no-store"});if(!response.ok)throw new Error("Licence unavailable");const payload=await response.json();if(alive)setOrbitEligible(hasValidOrbitLicence(payload.bindings));}catch{if(alive)setOrbitEligible(false);}
+  }
+  void check();const timer=setInterval(()=>void check(),60000);return()=>{alive=false;clearInterval(timer)};
+ },[sb,d?.user?.id,path]);
  const onThemeResolved=useCallback((theme:{id:string})=>setActiveTheme(String(theme.id||themeDefaults.customer)),[]);
 
  const closeDropdowns=useCallback((except?:HTMLDetailsElement|null)=>{
@@ -122,9 +133,9 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
  };
  const pageName=
   path.startsWith("/portal/orbitfs/license")?"Licence":
-  path.startsWith("/portal/orbitfs/channels")?"Release Channels":
-  path.startsWith("/portal/orbitfs/releases")?"Updates":
-  path.startsWith("/portal/orbitfs/base")?"Base Deployment":
+  path.startsWith("/portal/orbitfs/channels")?"Release Channel Management":
+  path.startsWith("/portal/orbitfs/releases")?"Orbit Updater":
+  path.startsWith("/portal/orbitfs/base")?"Orbit Deployer":
   path==="/portal/orbitfs"?"My OrbitFS":
   path.startsWith("/portal/invoices")?"Invoices":
   path.startsWith("/portal/orders")||path.startsWith("/portal/checkout")?"Orders":
@@ -142,27 +153,29 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
   await sb.auth.signOut();location.replace("/login");
  }
 
- const portalBody=suspended&&path==="/portal"
-  ?<section className="portalPage"><div className="panel"><p className="eyebrow">ACCOUNT SUSPENDED</p><h1>Your OrbitFS account is suspended</h1><p>{enforcement.reason||"Your account has been suspended."}</p><div className="listrow"><b>Suspension expiry</b><span>{enforcement.expires_at?new Date(enforcement.expires_at).toLocaleString():"No automatic expiry"}</span></div><p>While suspended, your OrbitFS licences are suspended and Store, Billing, Licences, My OrbitFS and Downloads are unavailable. Support remains available.</p><p>Contact support via ticket or <a href="mailto:support@orbitfs.cc">support@orbitfs.cc</a>.</p><Link className="buttonlink" href="/portal/support">Open support</Link></div></section>
+ const orbitRestricted=path.startsWith("/portal/orbitfs")&&!path.startsWith("/portal/orbitfs/license")&&orbitEligible!==true;
+ const portalBody=orbitRestricted&&!suspended?<section className="portalPage"><div className="panel"><h1>{orbitEligible===null?"Checking licence…":"Valid OrbitFS licence required"}</h1><Link href="/portal/products">Browse products</Link></div></section>:suspended&&path==="/portal"
+  ?<section className="portalPage"><div className="panel"><p className="eyebrow">ACCOUNT SUSPENDED</p><h1>Your account is suspended</h1><p>{enforcement.reason||"Your account has been suspended."}</p><div className="listrow"><b>Suspension expiry</b><span>{enforcement.expires_at?new Date(enforcement.expires_at).toLocaleString():"No automatic expiry"}</span></div><p>While suspended, your licences are suspended and Store, Billing, Licences, My OrbitFS and Downloads are unavailable. Support remains available.</p><p>Contact support via ticket or <a href="mailto:support@orbitfs.cc">support@orbitfs.cc</a>.</p><Link className="buttonlink" href="/portal/support">Open support</Link></div></section>
   :children;
 
  return <div className="portalLayout portalCustomerSite">
   <ThemeRuntime surface="customer" fallback={themeDefaults.customer} onResolved={onThemeResolved}/>
   {activeTheme==="V6C"?<V6CDesignShell
     path={path}
+    orbitEligible={!suspended&&orbitEligible===true}
     canAccessAdmin={Boolean(d.staff?.is_staff)}
     loggingOut={loggingOut}
     onLogout={()=>void logout()}
     tools={<NotificationCenter surface="portal" compact/>}
     banner={<PortalGlobalBanner config={portalBanner}/>}
-    accountName={d.p?.display_name||d.p?.first_name||"OrbitFS Customer"}
+    accountName={d.p?.display_name||d.p?.first_name||"Customer"}
     accountEmail={d.user?.email||""}
   >{portalBody}</V6CDesignShell>:<>
 
   <header className="portalTopbar">
-   <Link className="portalTopBrand" href="/portal">OrbitFS</Link>
+   <Link className="portalTopBrand" href="/portal"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain",flexShrink:0}}/>Incendiary Billing Centre</Link>
    <button className="portalMobileBrandMenu" type="button" aria-expanded={mobileMenuOpen} aria-controls="portal-mobile-nav" onClick={()=>setMobileMenuOpen(v=>!v)}>
-    <span>OrbitFS</span><span className="portalMobileBrandSeparator">–</span><span className="portalMobilePageName">{pageName}</span><span className="portalTopNavChevron">⌄</span>
+    <span>Incendiary Billing Centre</span><span className="portalMobileBrandSeparator">–</span><span className="portalMobilePageName">{pageName}</span><span className="portalTopNavChevron">⌄</span>
    </button>
 
    <nav id="portal-mobile-nav" className={"portalTopNav "+(mobileMenuOpen?"mobileOpen":"")}>
@@ -175,12 +188,12 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
      </div>
     </details>}
     {primary.slice(2).map(item=><Link key={item.href} className={active(item.href)?"active":""} href={item.href}>{item.label}</Link>)}
-    {!suspended&&<details ref={orbitfsMenuRef} onToggle={e=>{const el=e.currentTarget;if(el.open)closeDropdowns(el)}} className={"portalTopNavGroup "+(path.startsWith("/portal/orbitfs")?"active":"")}>
+    {!suspended&&orbitEligible===true&&<details ref={orbitfsMenuRef} onToggle={e=>{const el=e.currentTarget;if(el.open)closeDropdowns(el)}} className={"portalTopNavGroup "+(path.startsWith("/portal/orbitfs")?"active":"")}>
      <summary>My OrbitFS <span className="portalTopNavChevron">⌄</span></summary>
      <div className="portalTopNavSub">
-      <Link onClick={()=>closeDropdowns()} className={path==="/portal/orbitfs"?"active":""} href="/portal/orbitfs">Installation &amp; Updates</Link>
-      <Link onClick={()=>closeDropdowns()} className={path.startsWith("/portal/orbitfs/license")?"active":""} href="/portal/orbitfs/license">Licence</Link>
-      <Link onClick={()=>closeDropdowns()} className={path.startsWith("/portal/orbitfs/channels")?"active":""} href="/portal/orbitfs/channels">Release Channels</Link>
+      <Link onClick={()=>closeDropdowns()} className={path.startsWith("/portal/orbitfs/base")?"active":""} href="/portal/orbitfs/base">Orbit Deployer</Link>
+      <Link onClick={()=>closeDropdowns()} className={path.startsWith("/portal/orbitfs/releases")?"active":""} href="/portal/orbitfs/releases">Orbit Updater</Link>
+      <Link onClick={()=>closeDropdowns()} className={path.startsWith("/portal/orbitfs/channels")?"active":""} href="/portal/orbitfs/channels">Release Channel Management</Link>
      </div>
     </details>}
    </nav>

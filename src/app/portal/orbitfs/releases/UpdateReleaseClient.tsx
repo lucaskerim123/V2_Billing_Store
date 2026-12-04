@@ -475,7 +475,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
 
   return <main className="portalOverviewV2 orbitV5Updater orbitUp2026">
     <header className="orbitV5UpdateHero">
-      <div><p className="eyebrow">MY ORBITFS · UPDATE CENTER</p><h1>Update Release System</h1>
+      <div><p className="eyebrow">MY ORBITFS · UPDATE CENTER</p><h1>Orbit Updater</h1>
         <p>Choose an authorized Update, review exactly what changes and follow deployment in one place.</p></div>
       <div className="orbitV5UpdateHeroActions">
         <button type="button" className="secondary" disabled={!!busy||catalogBusy} onClick={()=>void refreshCatalog()}>{catalogBusy?"Verifying releases…":"Refresh releases"}</button>

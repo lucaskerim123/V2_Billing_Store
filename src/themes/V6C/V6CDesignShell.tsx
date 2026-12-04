@@ -5,6 +5,7 @@ import {useCallback,useEffect,useRef,type ReactNode} from "react";
 
 type Props={
   path:string;
+  orbitEligible?:boolean;
   children:ReactNode;
   canAccessAdmin?:boolean;
   loggingOut?:boolean;
@@ -21,15 +22,15 @@ const nav=[
   ["Support","/portal/support"],
 ] as const; type RouteInfo={key:string;eyebrow:string;title:string;description:string};
 function routeInfo(path:string):RouteInfo|null{
-  if(path==="/portal")return {key:"dashboard",eyebrow:"COMPLETE PLATFORM",title:"Your OrbitFS, all in one place.",description:"Billing, support, products, deployments, licences and updates in one consistent customer portal."};
-  if(path==="/portal/products")return {key:"store",eyebrow:"ORBITFS STORE",title:"Build your OrbitFS setup.",description:"Choose your core system, add the components you need and move through Basket and Checkout when you are ready."};
-  if(path==="/portal/support")return {key:"support",eyebrow:"SUPPORT CENTRE",title:"Help when you need it.",description:"Open and track support requests, review conversations and browse the OrbitFS knowledge base."};
+  if(path==="/portal")return {key:"dashboard",eyebrow:"COMPLETE PLATFORM",title:"Your billing and products, all in one place.",description:"Billing, support, products, deployments, licences and updates in one consistent customer portal."};
+  if(path==="/portal/products")return {key:"store",eyebrow:"PRODUCT STORE",title:"Explore products.",description:"Choose the products and components you need and move through Basket and Checkout when you are ready."};
+  if(path==="/portal/support")return {key:"support",eyebrow:"SUPPORT CENTRE",title:"Help when you need it.",description:"Open and track support requests, review conversations and browse the knowledge base."};
   if(path.startsWith("/portal/settings"))return {key:"settings",eyebrow:"MY ACCOUNT",title:"Account settings.",description:"Manage your profile, billing details, Wallet, preferences and security."};
-  if(path.startsWith("/portal/downloads"))return {key:"downloads",eyebrow:"PRODUCT DOWNLOADS",title:"Your OrbitFS downloads.",description:"Access published files attached to your active paid product entitlements."};
+  if(path.startsWith("/portal/downloads"))return {key:"downloads",eyebrow:"PRODUCT DOWNLOADS",title:"Your product downloads.",description:"Access published files attached to your active paid product entitlements."};
   if(path.startsWith("/portal/billing"))return {key:"billing",eyebrow:"BILLING",title:"Billing overview.",description:"Review orders, invoices and payments from your account."};
   if(path.startsWith("/portal/payment-history"))return {key:"payment-history",eyebrow:"BILLING · HISTORY",title:"Payment history.",description:"All recorded charges and refunds from this billing system."};
   if(path.startsWith("/portal/orbitfs/license"))return {key:"license",eyebrow:"MY ORBITFS · LICENCE",title:"License Controller",description:"Review authoritative licence state, component entitlements, installation bindings and the customer actions License Manager permits."};
-  if(path.startsWith("/portal/orbitfs/channels"))return {key:"channels",eyebrow:"MY ORBITFS · RELEASE CHANNELS",title:"Release Channels",description:"Manage the single License Manager channel entitlement used by both Base and Update release discovery."};
+  if(path.startsWith("/portal/orbitfs/channels"))return {key:"channels",eyebrow:"MY ORBITFS · RELEASE CHANNELS",title:"Release Channel Management",description:"Manage the single License Manager channel entitlement used by both Base and Update release discovery."};
   return null;
 }
 
@@ -52,7 +53,7 @@ function initials(name?:string,email?:string){
   return local.slice(0,2).toUpperCase();
 }
 
-export default function V6CDesignShell({path,children,canAccessAdmin=false,loggingOut=false,onLogout,tools,banner,accountName,accountEmail}:Props){
+export default function V6CDesignShell({path,children,orbitEligible=false,canAccessAdmin=false,loggingOut=false,onLogout,tools,banner,accountName,accountEmail}:Props){
   const billingMenuRef=useRef<HTMLDetailsElement|null>(null);
   const licenseMenuRef=useRef<HTMLDetailsElement|null>(null);   const orbitfsMenuRef=useRef<HTMLDetailsElement|null>(null);
   const accountMenuRef=useRef<HTMLDetailsElement|null>(null);
@@ -77,7 +78,7 @@ export default function V6CDesignShell({path,children,canAccessAdmin=false,loggi
   const routeKey=info?.key ?? ((path.startsWith("/portal/products")||path.startsWith("/portal/basket")||path.startsWith("/portal/checkout"))?"store":path.startsWith("/portal/support")?"support":(path.startsWith("/portal/billing")||path.startsWith("/portal/orders")||path.startsWith("/portal/invoices"))?"billing":path.startsWith("/portal/orbitfs/releases")?"updates":path.startsWith("/portal/orbitfs/base")?"base":path==="/portal/orbitfs"?"orbit-home":"page");
   return <div className="v6c-screen">
     <header className="v6c-appbar">
-      <Link className="v6c-mark" href="/portal" aria-label="OrbitFS home"><span/><b>OrbitFS</b></Link>
+      <Link className="v6c-mark" href="/portal" aria-label="Incendiary Billing Centre home"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain",flexShrink:0}}/><b>Incendiary Billing Centre</b></Link>
       <nav className="v6c-globalnav" aria-label="Customer Portal">
         <Link href="/portal" className={active("Dashboard",path)?"is-active":""}>Dashboard</Link>
         <Link href="/portal/products" className={active("Store",path)?"is-active":""}>Store</Link>
@@ -92,14 +93,14 @@ export default function V6CDesignShell({path,children,canAccessAdmin=false,loggi
         </details>
         <Link href="/portal/support" className={active("Support",path)?"is-active":""}>Support</Link>
         <details ref={licenseMenuRef} onToggle={event=>{const el=event.currentTarget;if(el.open)closeMenus(el)}} className={"v6c-orbitfs-nav "+(path.startsWith("/portal/orbitfs/license")?"is-active":"")}><summary>License System <span>⌄</span></summary><div className="v6c-orbitfs-menu"><Link onClick={()=>closeMenus()} href="/portal/orbitfs/license">License Controller</Link></div></details>
-        <details ref={orbitfsMenuRef} onToggle={event=>{const el=event.currentTarget;if(el.open)closeMenus(el)}} className={"v6c-orbitfs-nav "+(path.startsWith("/portal/orbitfs")&&!path.startsWith("/portal/orbitfs/license")?"is-active":"")}>
+        {orbitEligible&&<details ref={orbitfsMenuRef} onToggle={event=>{const el=event.currentTarget;if(el.open)closeMenus(el)}} className={"v6c-orbitfs-nav "+(path.startsWith("/portal/orbitfs")&&!path.startsWith("/portal/orbitfs/license")?"is-active":"")}>
           <summary>My OrbitFS <span>⌄</span></summary>
           <div className="v6c-orbitfs-menu">
-            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/base">Deployment system</Link>
-            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/releases">Update system</Link>
-            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/channels">Release Channels</Link>
+            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/base">Orbit Deployer</Link>
+            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/releases">Orbit Updater</Link>
+            <Link onClick={()=>closeMenus()} href="/portal/orbitfs/channels">Release Channel Management</Link>
           </div>
-        </details>
+        </details>}
       </nav>
       <div className="v6c-appbar-spacer"/>
       <div className="v6c-app-search">⌕ <span>Search anything...</span></div>
@@ -110,7 +111,7 @@ export default function V6CDesignShell({path,children,canAccessAdmin=false,loggi
           <span className="v6c-avatar">{initials(accountName,accountEmail)}</span>
         </summary>
         <div className="v6c-account-popover">
-          <div className="v6c-account-identity"><span className="v6c-avatar large">{initials(accountName,accountEmail)}</span><div><b>{accountName||"OrbitFS Customer"}</b><small>{accountEmail||"Customer account"}</small></div></div>
+          <div className="v6c-account-identity"><span className="v6c-avatar large">{initials(accountName,accountEmail)}</span><div><b>{accountName||"Customer"}</b><small>{accountEmail||"Customer account"}</small></div></div>
           <div className="v6c-account-menu-heading">ACCOUNT SETTINGS</div>
           <Link onClick={()=>closeMenus()} href="/portal/settings?tab=profile"><span>Profile</span><b>›</b></Link>
           <Link onClick={()=>closeMenus()} href="/portal/settings?tab=billing"><span>Billing Details</span><b>›</b></Link>

@@ -104,8 +104,9 @@ const orbitfsGroup:NavGroup={
   shortLabel:"OrbitFS",
   match:path=>path.startsWith("/admin/orbitfs/release-control")||path.startsWith("/admin/orbitfs/update-release-deployer")||path.startsWith("/admin/orbitfs/releases")||path.startsWith("/admin/releases")||path.startsWith("/admin/orbitfs/release-channels")||path.startsWith("/admin/orbitfs/base-deployment")||path.startsWith("/admin/orbitfs/base-deploy"),
   items:[
-    {label:"Deployment Controller",href:"/admin/orbitfs/release-control",permission:"licenses.manage"},
-    {label:"Release Channels",href:"/admin/orbitfs/release-channels",permission:"licenses.manage"}
+    {label:"Orbit Deployer",href:"/admin/orbitfs/base-deployment",permission:"licenses.manage"},
+    {label:"Orbit Updater",href:"/admin/orbitfs/release-control",permission:"licenses.manage"},
+    {label:"Release Channel Management",href:"/admin/orbitfs/release-channels",permission:"licenses.manage"}
   ]
 };
 
@@ -186,7 +187,7 @@ export default function AdminLayoutClient({
   const [permissions,setPermissions]=useState<Set<string>>(new Set());
   const [role,setRole]=useState<string|null>(null);
   const [ready,setReady]=useState(false);
-  const [siteTitle,setSiteTitle]=useState("OrbitFS");
+  const [siteTitle,setSiteTitle]=useState("Incendiary Billing Centre");
   const [adminName,setAdminName]=useState("Admin");
   const [adminEmail,setAdminEmail]=useState("");
   const [integrationMenu,setIntegrationMenu]=useState<NavItem[]>([]);
@@ -248,7 +249,7 @@ export default function AdminLayoutClient({
       setRole(row?.primary_role||row?.role||(row?.is_staff?"staff":null));
       const {data:identity}=await sb.from("app_settings").select("key,value").eq("category","identity");
       const id=Object.fromEntries((identity||[]).map((x:any)=>[x.key.split(".").pop(),x.value]));
-      setSiteTitle(id.admin_name||id.site_name||"OrbitFS");
+      setSiteTitle("Incendiary Billing Centre");
       try{
         const {data:{session}}=await sb.auth.getSession();
         if(session?.access_token){
@@ -281,8 +282,8 @@ export default function AdminLayoutClient({
     <ThemeRuntime surface="admin" fallback={themeDefaults.admin}/>
     <header className="adminV6Header">
       <div className="adminV6HeaderMain">
-        <Link className="adminV6Brand" href="/admin" aria-label="OrbitFS Admin home">
-          <span className="adminV6BrandMark">O</span>
+        <Link className="adminV6Brand" href="/admin" aria-label="Incendiary Billing Centre Admin home">
+          <img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain",flexShrink:0}}/>
           <span className="adminV6BrandText"><b>{siteTitle}</b><small>ADMIN</small></span>
         </Link>
 

@@ -709,7 +709,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       <div className="ob26HeaderMain">
         <div>
           <span className="ob26Kicker">MY ORBITFS · BASE MANAGEMENT</span>
-          <h1>Base deployment</h1>
+          <h1>Orbit Deployer</h1>
           <p>Manage your installed Base release, live runtime, provider connections and recovery. Updates require explicit confirmation and License Manager authorization.</p>
         </div>
         <div className="ob26HeaderActions">
@@ -738,7 +738,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     </div>}
     {!panelReady&&<header className="orbitV5Hero">
       <div><p className="eyebrow">DEPLOYMENT CENTER</p>
-        <h1>{deploymentNeedsAttention?"Deployment needs attention":activeOperation?"Deployment progress":activeSiteStep===5?"Review deployment":"Base Deployment"}</h1>
+        <h1>{deploymentNeedsAttention?"Deployment needs attention":activeOperation?"Deployment progress":activeSiteStep===5?"Review deployment":"Orbit Deployer"}</h1>
         <p className="orbitV5Lead">{deploymentNeedsAttention?"A deployment step needs attention. Review the recorded error and continue from the relevant stage.":activeOperation?"Your Base deployment is running. Progress and recent activity below use your actual deployment records.":activeSiteStep===5?"Confirm the selected Base release and customer infrastructure before deploying.":"Connect your customer-owned infrastructure, select an approved Base release and deploy OrbitFS Base."}</p>
         <p className="orbitV5Note">Required order: connect providers → choose the customer database → select the approved Base release → deploy Base.</p>
       </div>
