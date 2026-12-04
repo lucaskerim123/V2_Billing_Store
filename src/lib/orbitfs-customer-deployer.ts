@@ -1306,7 +1306,18 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const effectiveReleaseId=action==="deploy"?resolveInitializedBaseRelease(install,releaseId,version,requestedChannel):action==="redeploy"?undefined:releaseId;
   const effectiveVersion=action==="redeploy"?undefined:version;
   const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId);
-  if(action==="deploy")assertInitializedBaseArtifact(install,release);
+  if(action==="deploy"){
+    assertInitializedBaseArtifact(install,release);
+    // Never create a duplicate production deployment while an earlier attempt
+    // is still running. A failed build may be retried in the existing project.
+    if(install.vercel_deployment_id){
+      const prior=await vercelApi(install.auth_user_id,`/v13/deployments/${encodeURIComponent(String(install.vercel_deployment_id))}`);
+      const priorState=String(prior?.readyState||prior?.state||"").toUpperCase();
+      if(priorState==="READY")fail("The existing deployment is already ready. Refresh installation status instead of retrying.",409,"BASE_DEPLOYMENT_ALREADY_READY");
+      if(!["ERROR","CANCELED","CANCELLED"].includes(priorState))fail("The existing deployment has not reached a failed terminal state. Refresh its status before retrying.",409,"BASE_DEPLOYMENT_NOT_TERMINAL",true);
+      if(prior?.projectId&&String(prior.projectId)!==String(install.vercel_project_id||""))fail("The previous deployment does not belong to this installation's project.",409,"BASE_PROJECT_MISMATCH");
+    }
+  }
   // Authorization must succeed before touching the customer's deployment.
   // Persist the authoritative rejection code so a refresh explains the failed
   // preflight instead of leaving an ambiguous, apparently running Update.
