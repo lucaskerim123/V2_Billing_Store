@@ -14,3 +14,13 @@ assert.throws(()=>assertFreshDatabaseTarget({migration_table_exists:true,orbitfs
 assert.throws(()=>assertFreshDatabaseTarget({},null),{code:"BASE_DATABASE_PREFLIGHT_FAILED"});
 
 assert.doesNotThrow(()=>assertInitializedBaseArtifact(install,{...release,source_commit:undefined,source_sha:'abc'}));
+
+// Regression: a single dollar delimiter produces PostgreSQL error 42601.
+const {readFileSync}=await import("node:fs");
+const deploymentSource=readFileSync(new URL("../src/lib/orbitfs-deployment.ts",import.meta.url),"utf8");
+const guard=deploymentSource.match(/const freshTargetGuard=`([^`]+)`;/)?.[1];
+assert.ok(guard,"Fresh database guard must exist");
+const delimiter=guard.match(/\bdo\s+(\$[a-z_][a-z_0-9]*\$)/i)?.[1];
+assert.ok(delimiter,"Fresh database guard must have a valid named dollar quote");
+assert.ok(guard.endsWith("end; "+delimiter+";"),"Fresh database guard must close its PL/pgSQL block and matching quote");
+assert.ok(guard.includes("pg_advisory_xact_lock")&&guard.includes("Existing OrbitFS schema: snapshot replay prohibited"),"Fresh database guard must preserve lock and replay protection");
