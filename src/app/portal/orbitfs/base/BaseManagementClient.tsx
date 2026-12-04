@@ -425,7 +425,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(action==="rollback")version=undefined;
     if(action==="deploy")setSiteStep(5);
     const isBase=true;
-    const baseAction=action==="deploy"?"install":action==="base_update"?"update":action;
+    const baseAction=action==="deploy"?(deploymentNeedsAttention&&!pendingBaseForceReinstall?"retry":"install"):action==="base_update"?"update":action;
     const endpoint=isBase
       ?`/api/orbitfs/installations/${install.id}/base/${baseAction}`
       :`/api/orbitfs/installations/${install.id}/deploy`;
@@ -681,7 +681,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     {install?.id&&<button className="secondary" type="button" disabled={busy!==""} onClick={()=>void refreshLiveBase()}>Refresh progress</button>}
   </section>;
   const deploymentNeedsAttention=!activeOperation&&(String(install?.state||"").toLowerCase()==="failed"||latestOperation?.state==="failed");
-  const canRetryInitialDeployment=Boolean(install?.database_initialized_at&&install?.release_id&&install?.release_version&&infrastructureReady&&!panelReady&&!activeOperation&&!working&&!deploymentUnavailable&&busy===""&&deploymentNeedsAttention);
+  const canRetryInitialDeployment=Boolean(install?.database_initialized_at&&install?.release_id&&install?.release_version&&infrastructureReady&&!pendingBaseForceReinstall&&!activeOperation&&!working&&!deploymentUnavailable&&busy===""&&deploymentNeedsAttention);
   const vercelCreateDenied=/VERCEL_PROJECT_CREATE_FORBIDDEN|You don't have permission to create the project|Vercel API 403:.*\"action\":\"create\"/.test([msg,latestOperation?.error_detail,latestOperation?.error_code,vercelSavedConnection?.last_error].filter(Boolean).join(" "));
 
   // Presentation-only step changes; existing deployment APIs stay authoritative.
@@ -934,8 +934,9 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
         {selectedSection==="recovery"&&<details id="orbit-control-recovery" className="panel orbitZipLifecyclePanel" open>
           <summary><div><p className="eyebrow">LIFECYCLE & RECOVERY</p><b>Deployment controls</b><span>Force reinstall Base, undeploy, reset or uninstall when you need recovery or removal.</span></div><span>Open controls</span></summary>
           <div className="orbitZipLifecycleBody">
-            <p className="muted">Force reinstall is Base-only: it removes the current Base Vercel project and releases/unlocks its licence activation. Supabase, database, storage, installation ID and linked runtime services stay in place. You must rotate the licence key and enter the replacement key before the newest approved published Base is deployed again.</p>
+            <p className="muted">Force reinstall is Base-only: it removes the current Base Vercel project and releases/unlocks its licence activation. Supabase, database, storage, installation ID and linked runtime services stay in place. Key rotation is required only for this destructive force-reinstall flow; use Retry failed deployment for an ordinary build failure. Enter the replacement key inside Base after deployment.</p>
             <div className="orbitZipLifecycleRows">
+              {deploymentNeedsAttention&&!pendingBaseForceReinstall&&<div><div><b>Retry failed deployment</b><span>Retry the initialized Base release using the existing project and database. Activate the licence inside Base after deployment. No key rotation or resource deletion.</span></div><button type="button" className="secondary" disabled={!canRetryInitialDeployment} onClick={()=>void deploy("deploy",String(install.release_version),String(install.release_id))}>Retry deployment</button></div>}
               <div><div><b>Force reinstall published Base</b><span>Delete only the current Base project, release the licence activation, then require a rotated key before the published Base is deployed again.</span></div><button className="orbitZipDangerButton" disabled={busy!==""||deploymentUnavailable||!infrastructureReady||!!pendingBaseForceReinstall} onClick={()=>void forceReinstallBase()}>{busy==="force-base-reinstall"?"Removing Base…":"Force reinstall Base"}</button></div>
               <div><div><b>Undeploy OrbitFS</b><span>Remove the deployed OrbitFS runtime from Vercel while preserving the customer installation.</span></div><button className="secondary" disabled={busy!==""||!install.vercel_project_id} onClick={()=>void executeLifecycle("undeploy")}>{busy==="undeploy"?"Undeploying…":"Undeploy"}</button></div>
               <details>
