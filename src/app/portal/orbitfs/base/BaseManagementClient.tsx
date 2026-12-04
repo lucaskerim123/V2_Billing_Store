@@ -395,9 +395,6 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       await load();
     }catch(e:any){
       setMsg(e?.message||"Could not reset OrbitFS setup.");
-    }catch(error:any){
-      setMsg(error?.message||"Deployment request interrupted. Refresh status before retrying.");
-      await load(true);
     }finally{
       setBusy("");
     }
@@ -447,6 +444,9 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       }
       setMsg(apiError(j,actionLabel+" failed."));
       if(j.operationId||j.code==="OPERATION_IN_PROGRESS"){pollCount.current=0;await load(true)}
+    }catch(error:any){
+      setMsg(error?.message||"Deployment request interrupted. Refresh status before retrying.");
+      await load(true);
     }finally{
       setBusy("");
     }
