@@ -624,7 +624,7 @@ insert into storage.buckets(id,name,public,file_size_limit) values ('orbitfs-fil
     "end",
     "$$;"
   ].join("\n");
-  const freshTargetGuard=`select pg_advisory_xact_lock(hashtext('orbitfs-base-initialize')); do $ begin if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','private') and c.relkind in ('r','p') and left(c.relname,8)='orbitfs_') then raise exception 'Existing OrbitFS schema: snapshot replay prohibited'; end if; end $;`;
+  const freshTargetGuard=`select pg_advisory_xact_lock(hashtext('orbitfs-base-initialize')); do $orbitfs_fresh_target$ begin if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','private') and c.relkind in ('r','p') and left(c.relname,8)='orbitfs_') then raise exception 'Existing OrbitFS schema: snapshot replay prohibited'; end if; end; $orbitfs_fresh_target$;`;
   const installSql=`BEGIN;\n${freshTargetGuard}\n${legacyRlsCompatPrelude}\n${sql}\n${legacyRlsCompatCleanup}\n${runtimeSql}\nCOMMIT;`;
   try{
     const queryPath=`/projects/${install.supabase_project_ref}/database/query`;
