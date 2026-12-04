@@ -811,6 +811,10 @@ export async function customerSupabaseServerKey(install:any){return supabaseSecr
 export async function ensureStandardPanelProtection(install:any):Promise<void>{
  const id=String(install?.vercel_project_id||"").trim();if(!id)throw new Error("Customer Vercel project is missing");
  const project=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(id)}`,{method:"GET"});
+ if(String(project?.nodeVersion||"")!=="22.x"){
+  const updated=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({nodeVersion:"22.x"})});
+  if(String(updated?.nodeVersion||"")!=="22.x")throw Object.assign(new Error("Vercel did not retain the required Node.js 22 build setting."),{status:503,code:"VERCEL_NODE_VERSION_NOT_SET"});
+ }
  const scope=String(project?.ssoProtection?.deploymentType||"");
  if(scope==="all"||scope==="all_except_custom_domains"){
   await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(id)}`,{method:"PATCH",body:JSON.stringify({ssoProtection:{deploymentType:"prod_deployment_urls_and_all_previews"}})});
@@ -825,7 +829,7 @@ export async function ensureVercelProject(install:any){
   const name=`${settings.panel_project_prefix}-${String(install.installation_id||install.id).slice(-8)}`.toLowerCase().replace(/[^a-z0-9-]/g,"-");
   let project:any=null;
   try{
-    project=await vercelApi(install.auth_user_id,"/v11/projects",{method:"POST",body:JSON.stringify({name,framework:"sveltekit",ssoProtection:{deploymentType:"prod_deployment_urls_and_all_previews"}})});
+    project=await vercelApi(install.auth_user_id,"/v11/projects",{method:"POST",body:JSON.stringify({name,framework:"sveltekit",nodeVersion:"22.x",ssoProtection:{deploymentType:"prod_deployment_urls_and_all_previews"}})});
   }catch(error:any){
     if(Number(error?.status)===403){
       const target=teamId?`Vercel team ${teamId}`:"the selected personal/default Vercel account";
