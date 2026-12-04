@@ -759,7 +759,7 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   const body:any={
     name:install.vercel_project_name||`orbitfs-${String(install.installation_id||"").slice(-8)}`.toLowerCase(),
     project:install.vercel_project_id,target:"production",files:uploadedFiles,
-    projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(current.pkg.projectSettings||{})},
+    projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(current.pkg.projectSettings||{}),nodeVersion:"22.x"},
     meta:{
       orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:"update-base-patch",
       orbitfsChannel:channel,orbitfsSourceCommit:String(bundle.sourceCommit||expectedSource(release)),
@@ -1073,7 +1073,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
       project:projectId,
       target:"production",
       files:uploadedFiles,
-      projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(target.pkg.projectSettings||{})},
+      projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(target.pkg.projectSettings||{}),nodeVersion:"22.x"},
       meta:{orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:"base_update",orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(target.pkg.sourceCommit||expectedSource(release)),orbitfsInstallationRoute:"billing_store"}
     };
     await progress?.("deploying",{projectId,fileCount:target.files.length,databaseMigrations:migrations});
@@ -1157,7 +1157,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
         project:projectId,
         target:"production",
         files:uploadedFiles,
-        projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(previousPackage.pkg.projectSettings||{})},
+        projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(previousPackage.pkg.projectSettings||{}),nodeVersion:"22.x"},
         meta:{orbitfsReleaseId:currentReleaseId,orbitfsVersion:currentVersion,orbitfsAction:"base_update_recovery",orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(previousPackage.pkg.sourceCommit||expectedSource(currentRelease)),orbitfsInstallationRoute:"billing_store"}
       };
       const restored=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify(recoveryBody)});
@@ -1571,7 +1571,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const installedDatabaseSchema=String(deploymentInstall.schema_version||"").trim();
   const requireExactDatabaseSchema=release?.manifest?.compatibility?.databaseSchema?.required===true||release?.manifest?.requireDatabaseSchemaMatch===true;
   if(requireExactDatabaseSchema&&packageDatabaseSchema&&installedDatabaseSchema&&packageDatabaseSchema!==installedDatabaseSchema)fail(`Base release ${release.version} explicitly requires database schema ${packageDatabaseSchema}, but this installation is initialized with schema ${installedDatabaseSchema}.`,409);
-  const projectSettings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(parsed.pkg.projectSettings||{})};
+  const projectSettings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(parsed.pkg.projectSettings||{}),nodeVersion:"22.x"};
   const deploymentFiles=baseVercelDeploymentFiles(parsed.files);
   await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length});
   await event(install,"deployment.uploading","info",`Uploading ${deploymentFiles.length} verified Base application files to Vercel`,{action,releaseId:release.id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,databaseAssetsExcluded:parsed.files.length-deploymentFiles.length});
