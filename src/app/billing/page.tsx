@@ -43,7 +43,7 @@ export default async function BillingPage(){
    @media(max-width:640px){.orbitStoreGroup{padding:16px}.orbitStoreGroupHead{align-items:flex-start;flex-direction:column;gap:10px}}
   `}</style>
   <header className="orbitHomeTop">
-   <Link className="orbitHomeBrand" href="/billing"><span className="orbitHomeMark" aria-hidden="true"/><span>{site}</span></Link>
+   <Link className="orbitHomeBrand" href="/billing"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain"}}/><span>{site}</span></Link>
    <nav className="orbitHomeNav" aria-label="Store navigation"><Link className="orbitHomeNavOptional" href="/">Main site</Link><a className="orbitHomeNavOptional" href="#products">Products</a><Link href="/login" style={{fontSize:"11px",opacity:.68,padding:"6px 4px"}}>Sign in</Link><Link href="/register" style={{fontSize:"11px",opacity:.68,padding:"6px 4px"}}>Register</Link></nav>
   </header>
   <section className="orbitHomeSection" style={{paddingTop:"84px",paddingBottom:"54px"}}><div style={{maxWidth:"820px"}}><p className="orbitHomeEyebrow">Product store</p><h1 style={{margin:0,fontSize:"clamp(44px,7vw,76px)",lineHeight:1,letterSpacing:"-.055em"}}>Products for your business and workflows.</h1><p className="orbitHomeLead" style={{maxWidth:"690px"}}>Browse products from across the catalogue. Products are organised into groups so each product family has its own place, without limiting the store to one platform or a Base-and-add-ons structure.</p><div className="orbitHomeActions"><a className="orbitHomePrimary" href="#products">Browse products <span aria-hidden="true">→</span></a><Link className="orbitHomeSecondary" href="/">Main website</Link></div></div></section>

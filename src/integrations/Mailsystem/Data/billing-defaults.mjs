@@ -50,7 +50,7 @@ export function defaultBillingMailTemplates(events){
   const message=bodies[event.key]??(event.name+".");
   const missing=event.variables.filter(v=>v.sensitive&&!message.includes("{{"+v.name+"}}"));
   const text=(names.has("customer_name")?"Hi {{customer_name}},\n\n":"")+message+
-   (missing.length?"\n\n"+missing.map(v=>"{{"+v.name+"}}").join("\n"):"")+"\n\nOrbitFS";
+   (missing.length?"\n\n"+missing.map(v=>"{{"+v.name+"}}").join("\n"):"")+"\n\nIncendiary Billing Centre";
   return {template_key:event.key,display_name:event.name,subject:event.name,body_text:text,body_html:null,variables:[...new Set([...text.matchAll(/{{\s*([a-zA-Z0-9_.-]+)\s*}}/g)].map(m=>m[1]))],active:false};
  });
 }

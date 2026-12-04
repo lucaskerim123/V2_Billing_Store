@@ -134,10 +134,10 @@ export default async function Home(){
    <div className="orbitHomeHeroCopy">
     <p className="orbitHomeEyebrow">INCENDIARY NETWORKS · BILLING CENTRE</p>
     <h1>One centre for your <span>products, billing and support.</span></h1>
-    <p className="orbitHomeLead">OrbitFS is a modular working environment built around one consistent source of project information. Base organises the core system; add-ons extend it for connected context, sorting, conversion, documents and journal workflows without turning every job into a separate disconnected app.</p>
+    <p className="orbitHomeLead">Browse products, manage orders and invoices, access licences and downloads, and get support through Incendiary Billing Centre. Explore OrbitFS below as one of our product families.</p>
     <div className="orbitHomeActions">
-     <a className="orbitHomePrimary" href="#base">Explore OrbitFS <span aria-hidden="true">→</span></a>
-     <a className="orbitHomeSecondary" href="#addons">See the add-ons</a>
+     <Link className="orbitHomePrimary" href="/billing">Browse products <span aria-hidden="true">→</span></Link>
+     <a className="orbitHomeSecondary" href="#base">Explore OrbitFS</a>
     </div>
     <div className="orbitHomeHeroFlags"><span>Base system</span><span>Workspace driven</span><span>Profile aware</span><span>Modular add-ons</span></div>
    </div>

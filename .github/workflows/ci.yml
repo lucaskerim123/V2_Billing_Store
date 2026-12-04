@@ -53,6 +53,8 @@ jobs:
 
       - name: Verify product groups and product-independent storefront
         run: npm run test:product-store-groups
+      - name: OrbitFS menu eligibility regression tests
+        run: node --test scripts/orbitfs-menu-eligibility.test.mjs
 
       - name: Verify product-independent licensing contracts
         run: npm run test:product-agnostic

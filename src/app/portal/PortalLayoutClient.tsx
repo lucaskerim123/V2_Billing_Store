@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {OrbitEligibilityContext} from "@/lib/orbit-eligibility-context";
 import {hasValidOrbitLicence} from "@/lib/orbitfs-menu-eligibility.mjs";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {usePathname,useRouter} from "next/navigation";
@@ -88,7 +89,7 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
   if(!d?.user)return;
   let alive=true;
   async function check(){
-   setOrbitEligible(null);
+
    try{const {data:{session}}=await sb.auth.getSession();if(!session?.access_token)throw new Error("No session");const response=await fetch("/api/orbitfs/status?view=bootstrap",{headers:{authorization:"Bearer "+session.access_token},cache:"no-store"});if(!response.ok)throw new Error("Licence unavailable");const payload=await response.json();if(alive)setOrbitEligible(hasValidOrbitLicence(payload.bindings));}catch{if(alive)setOrbitEligible(false);}
   }
   void check();const timer=setInterval(()=>void check(),60000);return()=>{alive=false;clearInterval(timer)};
@@ -158,7 +159,7 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
   ?<section className="portalPage"><div className="panel"><p className="eyebrow">ACCOUNT SUSPENDED</p><h1>Your account is suspended</h1><p>{enforcement.reason||"Your account has been suspended."}</p><div className="listrow"><b>Suspension expiry</b><span>{enforcement.expires_at?new Date(enforcement.expires_at).toLocaleString():"No automatic expiry"}</span></div><p>While suspended, your licences are suspended and Store, Billing, Licences, My OrbitFS and Downloads are unavailable. Support remains available.</p><p>Contact support via ticket or <a href="mailto:support@orbitfs.cc">support@orbitfs.cc</a>.</p><Link className="buttonlink" href="/portal/support">Open support</Link></div></section>
   :children;
 
- return <div className="portalLayout portalCustomerSite">
+ return <OrbitEligibilityContext.Provider value={!suspended&&orbitEligible===true}><div className="portalLayout portalCustomerSite">
   <ThemeRuntime surface="customer" fallback={themeDefaults.customer} onResolved={onThemeResolved}/>
   {activeTheme==="V6C"?<V6CDesignShell
     path={path}
@@ -208,5 +209,5 @@ export default function PortalLayoutClient({children}:{children:React.ReactNode}
 
   <main className="portalMain"><PortalGlobalBanner config={portalBanner}/>{portalBody}</main>
   </>}
- </div>;
+ </div></OrbitEligibilityContext.Provider>;
 }

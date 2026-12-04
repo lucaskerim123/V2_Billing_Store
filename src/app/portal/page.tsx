@@ -1,7 +1,8 @@
 "use client";
 
-import {useEffect,useMemo,useState} from "react";
+import {useContext,useEffect,useMemo,useState} from "react";
 import Link from "next/link";
+import {OrbitEligibilityContext} from "@/lib/orbit-eligibility-context";
 import {createClient} from "@/lib/supabase";
 import CustomerVisibleNotes from "@/components/CustomerVisibleNotes";
 
@@ -9,6 +10,7 @@ type ActivityTab="orders"|"invoices"|"support";
 const money=(cents:any)=>new Intl.NumberFormat("en-AU",{style:"currency",currency:"AUD"}).format(Number(cents||0)/100);
 
 export default function Portal(){
+ const orbitEligible=useContext(OrbitEligibilityContext);
  const sb=useMemo(()=>createClient(),[]);
  const [d,setD]=useState<any>();
  const [tab,setTab]=useState<ActivityTab>("orders");
@@ -26,7 +28,7 @@ export default function Portal(){
  const activeOrders=useMemo(()=>{if(!d)return[];const terminal=new Set(["completed","cancelled","canceled","refunded","terminated"]);return d.orders.filter((o:any)=>!terminal.has(String(o.status||"").toLowerCase()))},[d]);
  if(!d)return <section className="v6c-loading-state">Loading portal…</section>;
 
- const portal=d.id.portal_name||"Customer Portal",recentActiveOrders=activeOrders.slice(0,5);
+ const portal="Customer Portal",recentActiveOrders=activeOrders.slice(0,5);
  const outstandingInvoices=d.invoices.filter((i:any)=>Math.max(0,Number(i.total_cents||0)-Number(i.paid_cents||0))>0).length;
  const meta:Record<ActivityTab,{title:string;href:string;action:string}>={orders:{title:"Recent active orders",href:"/portal/orders",action:"View all orders"},invoices:{title:"Recent invoices",href:"/portal/invoices",action:"View all invoices"},support:{title:"Support tickets",href:"/portal/support",action:"View support"}};
 
@@ -39,17 +41,17 @@ export default function Portal(){
       <Link href="/portal/downloads"><span>D</span><div><small>DOWNLOADS</small><b>{d.downloads}</b><em>active entitlements</em></div></Link>
     </div>
 
-    <section className="v6c-dashboard-platform">
+    {orbitEligible&&<section className="v6c-dashboard-platform">
       <div className="v6c-dashboard-section-head">
         <div><span>MY ORBITFS</span><h2>Run your OrbitFS system.</h2><p>Deployment, updates, licensing and release access from one control area.</p></div>
-        <Link href="/portal/orbitfs/base">Open Deployment system →</Link>
+        <Link href="/portal/orbitfs/base">Open Orbit Deployer →</Link>
       </div>
       <div className="v6c-dashboard-destinations">
-        <Link href="/portal/orbitfs/base"><i>01</i><div><small>DEPLOYMENT SYSTEM</small><b>Deployment system</b><p>Install and manage your authorised OrbitFS Base deployment.</p></div><strong>→</strong></Link>
-        <Link href="/portal/orbitfs/releases"><i>02</i><div><small>UPDATE SYSTEM</small><b>Update system</b><p>Review published updates and apply authorised update operations.</p></div><strong>→</strong></Link>
-        <Link href="/portal/orbitfs/channels"><i>03</i><div><small>RELEASE ACCESS</small><b>Release Channels</b><p>Manage stable, preview and restricted channel access.</p></div><strong>→</strong></Link>
+        <Link href="/portal/orbitfs/base"><i>01</i><div><small>DEPLOYMENT SYSTEM</small><b>Orbit Deployer</b><p>Install and manage your authorised OrbitFS Base deployment.</p></div><strong>→</strong></Link>
+        <Link href="/portal/orbitfs/releases"><i>02</i><div><small>UPDATE SYSTEM</small><b>Orbit Updater</b><p>Review published updates and apply authorised update operations.</p></div><strong>→</strong></Link>
+        <Link href="/portal/orbitfs/channels"><i>03</i><div><small>RELEASE ACCESS</small><b>Release Channel Management</b><p>Manage stable, preview and restricted channel access.</p></div><strong>→</strong></Link>
       </div>
-    </section>
+    </section>}
 
     <div className="v6c-dashboard-lower">
       <section className="v6c-dashboard-activity">
@@ -72,16 +74,16 @@ export default function Portal(){
     </div>
     <div className="v6c-dashboard-bottom">
       <CustomerVisibleNotes entityType="customer" entityId={d.user.id} title="Account notices" />
-      {!!d.news.length&&<section className="v6c-dashboard-news"><header><span>ORBITFS NEWS</span><h2>Latest updates</h2></header>{d.news.map((n:any)=><article key={n.title}><b>{n.title}</b><p>{n.excerpt}</p><small>{n.published_at?new Date(n.published_at).toLocaleDateString():""}</small></article>)}</section>}
+      {!!d.news.length&&<section className="v6c-dashboard-news"><header><span>PRODUCT NEWS</span><h2>Latest updates</h2></header>{d.news.map((n:any)=><article key={n.title}><b>{n.title}</b><p>{n.excerpt}</p><small>{n.published_at?new Date(n.published_at).toLocaleDateString():""}</small></article>)}</section>}
     </div>
   </section>
 
   <div className="v6c-dashboard-legacy">
-    <header className="portalOverviewHero"><div><p className="eyebrow">{String(portal).toUpperCase()}</p><h1>Welcome back, {d.profile?.first_name||d.profile?.display_name||"Customer"}</h1><p className="muted">Store, billing, downloads and your OrbitFS services in one place.</p></div><Link className="buttonlink secondary" href="/portal/settings">Account settings</Link></header>
+    <header className="portalOverviewHero"><div><p className="eyebrow">{String(portal).toUpperCase()}</p><h1>Welcome back, {d.profile?.first_name||d.profile?.display_name||"Customer"}</h1><p className="muted">Store, billing, downloads and your product services in one place.</p></div><Link className="buttonlink secondary" href="/portal/settings">Account settings</Link></header>
     <div className="portalOverviewStats"><Link href="/portal/settings#wallet" className="portalStatCard"><span className="portalStatIcon">W</span><div><small>WALLET BALANCE</small><strong>{money(d.balance?.available_cents||0)}</strong><span>AUD available</span></div></Link><Link href="/portal/orders" className="portalStatCard"><span className="portalStatIcon">O</span><div><small>ACTIVE ORDERS</small><strong>{activeOrders.length}</strong><span>Current account orders</span></div></Link><Link href="/portal/downloads" className="portalStatCard"><span className="portalStatIcon">D</span><div><small>DOWNLOADS</small><strong>{d.downloads}</strong><span>Paid entitlements</span></div></Link></div>
-    <section className="panel portalOrbitfsHub"><div className="portalOrbitfsHead"><div><p className="eyebrow">MY ORBITFS</p><h2>Your OrbitFS</h2><p className="muted">Deploy, license and update your OrbitFS installation from your customer account.</p></div><Link href="/portal/orbitfs">Open My OrbitFS →</Link></div><div className="portalOrbitfsGrid"><Link href="/portal/orbitfs"><span className="portalOrbitfsStep">01</span><div><b>OrbitFS Control</b><span>Install Base or manage authorised Base, Engine and add-on updates.</span></div><i>→</i></Link><Link href="/portal/orbitfs/license"><span className="portalOrbitfsStep">02</span><div><b>Licence</b><span>View and manage the licence attached to your OrbitFS installation.</span></div><i>→</i></Link><Link href="/portal/orbitfs/channels"><span className="portalOrbitfsStep">03</span><div><b>Release Channels</b><span>Join open channels or request access to restricted beta and preview releases.</span></div><i>→</i></Link></div></section>
+    {orbitEligible&&<section className="panel portalOrbitfsHub"><div className="portalOrbitfsHead"><div><p className="eyebrow">MY ORBITFS</p><h2>Your OrbitFS</h2><p className="muted">Deploy, license and update your OrbitFS installation from your customer account.</p></div><Link href="/portal/orbitfs">Open My OrbitFS →</Link></div><div className="portalOrbitfsGrid"><Link href="/portal/orbitfs/base"><span className="portalOrbitfsStep">01</span><div><b>Orbit Deployer</b><span>Install Base or manage authorised Base, Engine and add-on updates.</span></div><i>→</i></Link><Link href="/portal/orbitfs/releases"><span className="portalOrbitfsStep">02</span><div><b>Orbit Updater</b><span>Review and apply authorised updates.</span></div><i>→</i></Link><Link href="/portal/orbitfs/channels"><span className="portalOrbitfsStep">03</span><div><b>Release Channel Management</b><span>Join open channels or request access to restricted beta and preview releases.</span></div><i>→</i></Link></div></section>}
     <div className="portalOverviewGrid"><section className="panel portalActivityPanel portalOverviewActivity"><div className="portalActivityHeader"><div><p className="eyebrow">ACCOUNT ACTIVITY</p><h2>{meta[tab].title}</h2></div><Link href={meta[tab].href}>{meta[tab].action}</Link></div><div className="portalActivityTabs" role="tablist"><button className={tab==="orders"?"active":""} onClick={()=>setTab("orders")}>Orders</button><button className={tab==="invoices"?"active":""} onClick={()=>setTab("invoices")}>Invoices</button><button className={tab==="support"?"active":""} onClick={()=>setTab("support")}>Support</button></div></section><section className="panel portalQuickActions"><div><p className="eyebrow">QUICK ACCESS</p><h2>Common actions</h2></div></section></div>
-    <div className="portalOverviewBottom"><CustomerVisibleNotes entityType="customer" entityId={d.user.id} title="Account notices" />{!!d.news.length&&<section className="panel"><div className="panelTitle"><h2>OrbitFS news</h2></div><div className="miniNews">{d.news.map((n:any)=><article key={n.title}><b>{n.title}</b><span>{n.excerpt}</span></article>)}</div></section>}</div>
+    <div className="portalOverviewBottom"><CustomerVisibleNotes entityType="customer" entityId={d.user.id} title="Account notices" />{!!d.news.length&&<section className="panel"><div className="panelTitle"><h2>Product news</h2></div><div className="miniNews">{d.news.map((n:any)=><article key={n.title}><b>{n.title}</b><span>{n.excerpt}</span></article>)}</div></section>}</div>
   </div>
  </div>;
 }
