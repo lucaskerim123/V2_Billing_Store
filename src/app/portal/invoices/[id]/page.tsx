@@ -101,7 +101,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
     footer_note: invoiceSettings["invoice.footer_note"] || "Thank you for your business.",
   };
 
-  const businessName = invoiceSettings["invoice.company_name"] || publicSettings["identity.company_name"] || "OrbitFS";
+  const businessName = invoiceSettings["invoice.company_name"] || publicSettings["identity.company_name"] || "Incendiary Networks";
   const businessAbn = invoiceSettings["invoice.company_abn"] || "";
   const businessAddress = invoiceSettings["invoice.company_address"] || "";
   const supportEmail = publicSettings["general.support_email"] || "support@orbitfs.cc";
@@ -115,7 +115,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
 
   return <main className={`portalPage recordDetailPage invoicePresentation invoiceTemplate-${presentation.template}`} style={{"--invoice-accent":presentation.accent} as any}>
     <header className="recordDetailHero">
-      <div>{presentation.show_logo&&<div className="invoiceCustomerBrand">OrbitFS</div>}<p className="eyebrow">INVOICE</p><h1>{inv.invoice_number}</h1><p className="muted">Created {new Date(inv.created_at).toLocaleString()} · {inv.due_at ? `Due ${new Date(inv.due_at).toLocaleDateString()}` : "No due date"}</p></div>
+      <div>{presentation.show_logo&&<div className="invoiceCustomerBrand"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain"}}/>Incendiary Billing Centre</div>}<p className="eyebrow">INVOICE</p><h1>{inv.invoice_number}</h1><p className="muted">Created {new Date(inv.created_at).toLocaleString()} · {inv.due_at ? `Due ${new Date(inv.due_at).toLocaleDateString()}` : "No due date"}</p></div>
       <Link className="ghostbtn" href="/portal/orders">← Orders & Invoices</Link>
     </header>
 

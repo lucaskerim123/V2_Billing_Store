@@ -1,2 +1,2 @@
 import AdminSettingsEditor from "@/components/AdminSettingsEditor";
-export default function Page(){return <AdminSettingsEditor category="identity" title="Site identity & naming" description="Rename the site, storefront, customer portal, MASTER Admin, support identity, company name and authentication headings without redeploying."/>}
+export default function Page(){return <AdminSettingsEditor category="identity" title="Site identity & naming" description="Manage company and support identity settings. Platform branding is Incendiary Billing Centre."/>}

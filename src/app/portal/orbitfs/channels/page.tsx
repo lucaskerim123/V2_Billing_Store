@@ -95,11 +95,11 @@ export default function CustomerReleaseChannelsPage(){
  }
 
  if(loading&&!channels.length){
-  return <main className="orbitCustomerChannels"><section className="orbitCustomerLoading"><span className="orbitCustomerSpinner" aria-hidden="true"/><div><b>Loading Release Channels</b><p>Checking your shared Base + Update access with License Manager.</p></div></section></main>;
+  return <main className="orbitCustomerChannels"><section className="orbitCustomerLoading"><span className="orbitCustomerSpinner" aria-hidden="true"/><div><b>Loading Release Channel Management</b><p>Checking your shared Base + Update access with License Manager.</p></div></section></main>;
  }
 
  if(error&&!channels.length){
-  return <main className="orbitCustomerChannels"><section className="orbitCustomerEmpty"><b>Release Channels unavailable</b><p>{error}</p><button type="button" onClick={()=>void load()}>Retry</button></section></main>;
+  return <main className="orbitCustomerChannels"><section className="orbitCustomerEmpty"><b>Release Channel Management unavailable</b><p>{error}</p><button type="button" onClick={()=>void load()}>Retry</button></section></main>;
  }
 
  const channel=selectedChannel;

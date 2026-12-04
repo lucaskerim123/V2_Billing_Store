@@ -34,8 +34,8 @@ export default async function Home(){
  ]);
  const news=newsResult.data||[];
  const settings=Object.fromEntries((settingsResult.data||[]).map((x:any)=>[x.key,x.value])) as Record<string,any>;
- const site=settings["identity.site_name"]||"OrbitFS";
- const logoText=settings["site.logo_text"]||site;
+ const site="Incendiary Billing Centre";
+ const logoText=site;
  const showNews=settings["site.show_news"]!==false;
 
  return <main className="orbitHome">
@@ -115,7 +115,7 @@ export default async function Home(){
 
   <header className="orbitHomeTop">
    <div className="orbitHomeNavLeft">
-    <Link className="orbitHomeBrand" href="/"><span className="orbitHomeMark" aria-hidden="true"/><span>{logoText}</span></Link>
+    <Link className="orbitHomeBrand" href="/"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain",flexShrink:0}}/><span>{logoText}</span></Link>
     <nav className="orbitHomeNav orbitHomeNavSections" aria-label="Main navigation">
      <a className="orbitHomeNavOptional" href="#overview">Overview</a>
      <a className="orbitHomeNavOptional" href="#base">Base</a>
@@ -132,12 +132,12 @@ export default async function Home(){
 
   <section className="orbitHomeHero" id="overview">
    <div className="orbitHomeHeroCopy">
-    <p className="orbitHomeEyebrow">OrbitFS main system</p>
-    <h1>One system for your <span>files, profiles, workspaces and connected workflows.</span></h1>
-    <p className="orbitHomeLead">OrbitFS is a modular working environment built around one consistent source of project information. Base organises the core system; add-ons extend it for connected context, sorting, conversion, documents and journal workflows without turning every job into a separate disconnected app.</p>
+    <p className="orbitHomeEyebrow">INCENDIARY NETWORKS · BILLING CENTRE</p>
+    <h1>One centre for your <span>products, billing and support.</span></h1>
+    <p className="orbitHomeLead">Browse products, manage orders and invoices, access licences and downloads, and get support through Incendiary Billing Centre. Explore OrbitFS below as one of our product families.</p>
     <div className="orbitHomeActions">
-     <a className="orbitHomePrimary" href="#base">Explore OrbitFS <span aria-hidden="true">→</span></a>
-     <a className="orbitHomeSecondary" href="#addons">See the add-ons</a>
+     <Link className="orbitHomePrimary" href="/billing">Browse products <span aria-hidden="true">→</span></Link>
+     <a className="orbitHomeSecondary" href="#base">Explore OrbitFS</a>
     </div>
     <div className="orbitHomeHeroFlags"><span>Base system</span><span>Workspace driven</span><span>Profile aware</span><span>Modular add-ons</span></div>
    </div>
@@ -237,8 +237,8 @@ export default async function Home(){
   </section>
 
   {showNews&&<section className="orbitHomeSection" id="news">
-   <div className="orbitHomeSectionHead"><div><p className="orbitHomeKicker">Product News and Updates</p><h2>Latest OrbitFS product updates.</h2></div><Link className="orbitHomeTextLink" href="/news">View all news →</Link></div>
-   <div className="orbitHomeNewsGrid">{news.length?news.map((item:any)=><Link className="orbitHomeNewsCard" href={`/news/${item.slug}`} key={item.slug}><span>Product News and Updates</span><h3>{item.title}</h3><p>{item.excerpt}</p><b>Read update →</b></Link>):<article className="orbitHomeNewsCard"><span>Product News and Updates</span><h3>No published product updates yet</h3><p>Published OrbitFS product news will appear here automatically.</p></article>}</div>
+   <div className="orbitHomeSectionHead"><div><p className="orbitHomeKicker">Product News and Updates</p><h2>Latest product updates.</h2></div><Link className="orbitHomeTextLink" href="/news">View all news →</Link></div>
+   <div className="orbitHomeNewsGrid">{news.length?news.map((item:any)=><Link className="orbitHomeNewsCard" href={`/news/${item.slug}`} key={item.slug}><span>Product News and Updates</span><h3>{item.title}</h3><p>{item.excerpt}</p><b>Read update →</b></Link>):<article className="orbitHomeNewsCard"><span>Product News and Updates</span><h3>No published product updates yet</h3><p>Published product news will appear here automatically.</p></article>}</div>
   </section>}
 
   <section className="orbitHomeSection">
@@ -257,6 +257,6 @@ export default async function Home(){
    <div className="orbitHomeCtaActions"><a className="orbitHomePrimary" href="#addons">Explore add-ons</a><Link className="orbitHomeSecondary" href="/portal">Customer Portal</Link></div>
   </section>
 
-  <footer className="orbitHomeFooter"><div><span className="orbitHomeFooterBrand"><span className="orbitHomeMark" aria-hidden="true"/>{site}</span><small>Main OrbitFS system · files, profiles, workspaces and connected workflows</small></div><nav>{showNews&&<Link href="/news">News</Link>}<Link href="/support">Support</Link><Link href="/portal">Customer Portal</Link></nav></footer>
+  <footer className="orbitHomeFooter"><div><span className="orbitHomeFooterBrand"><img src="/logos/Incendiary-Billing-Centre.png" alt="" width={32} height={32} style={{objectFit:"contain",flexShrink:0}}/>{site}</span><small>Incendiary Networks · products, billing and customer services</small></div><nav>{showNews&&<Link href="/news">News</Link>}<Link href="/support">Support</Link><Link href="/portal">Customer Portal</Link></nav></footer>
  </main>;
 }
