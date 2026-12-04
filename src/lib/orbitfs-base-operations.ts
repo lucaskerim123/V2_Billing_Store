@@ -26,8 +26,9 @@ export function baseIdempotencyKey(req:Request,body:any,required=true){
   return value;
 }
 async function currentInstallation(id:string){
-  const {data,error}=await licenseDb().from("orbitfs_installations").select("*").eq("id",id).single();
-  if(error||!data)throw operationError("INSTALLATION_NOT_FOUND","OrbitFS installation not found.",404,false);
+  const {data,error}=await licenseDb().from("orbitfs_installations").select("*").eq("id",id).maybeSingle();
+  if(error)throw operationError("INSTALLATION_LOOKUP_FAILED","Could not verify the installation record. Refresh before retrying.",503,true);
+  if(!data)throw operationError("INSTALLATION_NOT_FOUND","OrbitFS installation not found.",404,false);
   return data;
 }
 export async function expireStaleBaseOperations(installationId:string){
