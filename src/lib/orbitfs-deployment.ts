@@ -75,8 +75,9 @@ export async function requireSetupSystem(){
 }
 
 export async function loadInstallation(id:string,userId:string,allowAdmin=false){
-  const db=licenseDb();const {data,error}=await db.from("orbitfs_installations").select("*").eq("id",id).single();
-  if(error||!data)throw Object.assign(new Error("OrbitFS installation not found"),{status:404});
+  const db=licenseDb();const {data,error}=await db.from("orbitfs_installations").select("*").eq("id",id).maybeSingle();
+  if(error)throw Object.assign(new Error("Could not verify the installation record. Refresh status before retrying."),{status:503,code:"INSTALLATION_LOOKUP_FAILED",retryable:true});
+  if(!data)throw Object.assign(new Error("OrbitFS installation not found"),{status:404,code:"INSTALLATION_NOT_FOUND"});
   if(data.auth_user_id!==userId&&!allowAdmin)throw Object.assign(new Error("Permission denied"),{status:403});
   return data;
 }
