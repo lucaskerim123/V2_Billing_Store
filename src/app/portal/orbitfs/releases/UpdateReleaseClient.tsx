@@ -112,14 +112,14 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     try{
       const auth=await headers();
       for(let attempt=0;attempt<2;attempt++){
-        const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),18000);
+        const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),35000);
         try{
-          const res=await fetch("/api/orbitfs/status",{headers:auth,cache:"no-store",signal:abort.signal});
+          const res=await fetch("/api/orbitfs/status?view=catalog",{headers:auth,cache:"no-store",signal:abort.signal});
           const j=await res.json().catch(()=>({}));
           if(!res.ok){reason=String(j.error||"License Manager Update lookup failed.");continue}
           if(j?.updateReleaseDiscoveryAvailable===true&&j.releaseCatalogLoading!==true){
             lastVerifiedReleases.current=Array.isArray(j.publishedReleases)?j.publishedReleases:[];
-            setData(j);dataRef.current=j;setCatalogWarning("");
+            setData((current:any)=>{const merged={...current,...j,settings:{...current?.settings,...j.settings}};dataRef.current=merged;return merged});setCatalogWarning("");
             setMessage("Published Updates verified and refreshed.");verified=true;break;
           }
           reason=String(j.updateReleaseDiscoveryError||"Update release discovery is not verified.");
@@ -128,7 +128,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         finally{clearTimeout(timer)}
       }
       if(!verified){
-        if(failedSnapshot)setData((current:any)=>({...failedSnapshot,publishedReleases:lastVerifiedReleases.current||current?.publishedReleases||[],updateReleaseDiscoveryAvailable:false}));
+        setData((current:any)=>{if(!current)return current;const merged={...current,...(failedSnapshot||{}),settings:{...current.settings,...failedSnapshot?.settings},publishedReleases:lastVerifiedReleases.current||current.publishedReleases||[],updateReleaseDiscoveryAvailable:false};dataRef.current=merged;return merged});
         setCatalogWarning("Refresh unsuccessful: "+reason+" Previous results are reference-only. Updates and repairs are blocked until a verified refresh.");
       }
     }catch(error:any){setCatalogWarning("Refresh unsuccessful: "+String(error?.message||error));}
