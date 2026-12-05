@@ -3,7 +3,7 @@ import {licenseDb} from "@/lib/license-api";
 import {httpError,requireOrbitAdminManage} from "@/lib/orbitfs-deployment";
 
 const presentation=new Set(["title","description","changelog","customer_notes"]);
-const updateOnly=new Set(["internal_notes","severity","required","rollout","minimum_version","rollback_version"]);
+const updateOnly=new Set(["internal_notes","severity","required","rollout"]);
 
 export async function PATCH(req:Request){
   try{
@@ -17,6 +17,7 @@ export async function PATCH(req:Request){
     const type=String(release?.release_type||release?.releaseType||"").toLowerCase();
     if(type!=="base"&&type!=="update")throw Object.assign(new Error("Unsupported OrbitFS release type"),{status:403});
 
+    if(["minimum_version","rollback_version","minimumBaseVersion","minimumUpdaterProtocol","components","checksum","source_sha"].some(key=>Object.prototype.hasOwnProperty.call(body,key)))throw Object.assign(new Error("Technical release configuration belongs to License Manager"),{status:403});
     const presentationPatch:any={release_id:id,release_type:type,updated_at:new Date().toISOString()};
     for(const key of Object.keys(body))if(presentation.has(key))presentationPatch[key]=body[key]===undefined?null:body[key];
     let presentationOverride:any=null;
