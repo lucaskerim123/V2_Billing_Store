@@ -74,13 +74,14 @@ export default function BaseDeploymentAdmin(){
  const reviewFailed=failedStatus(reviewStatus);
  const validationWorking=workingStatus(validationStatus);
  const reviewWorking=workingStatus(reviewStatus);
- const artifactReady=Boolean(selected?.artifactName||selected?.checksum);
+ const artifactReady=/^[a-f0-9]{64}$/i.test(String(selected?.checksum||"").trim());
+ const channelReady=channels.some(ch=>ch.channel===selected?.channel&&ch.enabled===true&&ch.customer_visible===true);
  const presentationReady=Boolean(String(selected?.title||"").trim()&&String(selected?.changelog||"").trim());
  const portalPublished=selected?.status==="published";
  const publicationWorking=busy==="channel"||busy==="publish"||busy==="edit"||workingStatus(selected?.status);
- const canPublish=Boolean(selected&&!selected.publishedAt&&validationPassed&&reviewApproved&&artifactReady&&presentationReady);
+ const canPublish=Boolean(selected?.status==="draft"&&!selected.publishedAt&&validationPassed&&reviewApproved&&artifactReady&&presentationReady&&channelReady&&channelReady);
  const canRepublish=Boolean(selected?.status==="withdrawn"&&selected.publishedAt&&validationPassed&&reviewApproved&&artifactReady&&presentationReady);
- const customerChannels=channels.filter(ch=>ch.enabled!==false&&ch.customer_visible!==false);
+ const customerChannels=channels.filter(ch=>ch.enabled===true&&ch.customer_visible===true);
  const stageClass=(state:"done"|"active"|"working"|"error"|"idle")=>"orbitStage "+(state==="idle"?"":state);
  const intakeStage=selected?"done":"active";
  const validationStage=pipelineError===2||validationFailed?"error":validationWorking?"working":validationPassed?"done":selected?"active":"idle";
@@ -100,21 +101,15 @@ export default function BaseDeploymentAdmin(){
   }catch(e:any){setPipelineError(4);setMessage(e?.message||"Could not change Base release channel")}finally{setBusy("")}
  }
 
- async function publishBase(){
-  if(!selected)return;
+ async function publishBase(confirmed=false){
+  if(!selected||!canPublish||busy)return;
+  if(!confirmed){askConfirm({title:"Publish Base v"+selected.version+"?",description:"Publish this technically approved installation package to "+selected.channel+". This does not run the Base Deployer or deploy production.",confirmLabel:"Publish Base"},()=>void publishBase(true));return;}
   setBusy("publish");setMessage("");setPipelineError(null);
   try{
-   const r=await fetch("/api/admin/orbitfs/release-publish",{method:"POST",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id})});
+   const r=await fetch("/api/admin/orbitfs/release-publish",{method:"POST",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,releaseType:"base"})});
    const j=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(j.error||"Could not publish Base release");
-   const publishedRelease=j?.release||j?.result?.release||j?.result||null;
-   const publishedAt=publishedRelease?.published_at||publishedRelease?.publishedAt||new Date().toISOString();
-   setReleases(current=>current.map(item=>item.id===selected.id?{
-     ...item,
-     status:"published",
-     publishedAt,
-     updatedAt:publishedRelease?.updated_at||publishedRelease?.updatedAt||new Date().toISOString()
-   }:item));
+   if(j?.release?.id!==selected.id||j?.release?.status!=="published")throw Error("License Manager did not confirm publication of the selected Base release.");
    setMessage(`Base v${selected.version} published to the Customer Portal/deployer.`);
    await load({silent:true,preserveMessage:true});
   }catch(e:any){setPipelineError(4);setMessage(e?.message||"Could not publish Base release")}finally{setBusy("")}
@@ -184,7 +179,7 @@ export default function BaseDeploymentAdmin(){
 
  return <main className="orbitAdminPage">
   <header className="orbitAdminHeader">
-   <div><p className="eyebrow">ORBITFS CONTROL · BASE RELEASES</p><h1>Orbit Deployer</h1><p className="muted">Compact intake, readiness review and customer publication view. Technical approval remains authoritative in License Manager.</p></div>
+   <div><p className="eyebrow">ORBITFS CONTROL · BASE RELEASES</p><h1>Base Deployment — final review</h1><p className="muted">Compact intake, readiness review and customer publication view. Technical approval remains authoritative in License Manager.</p></div>
    <div className="orbitAdminActions"><button className="orbitAction orbitActionSecondary" onClick={()=>void load()} disabled={loading}>{loading?"Refreshing…":"Refresh"}</button><a className="buttonlink orbitAction orbitActionSecondary" href="https://lm.incendiarynetworks.cc/releases/base" target="_blank" rel="noreferrer">Open License Manager</a></div>
   </header>
 
@@ -216,7 +211,7 @@ export default function BaseDeploymentAdmin(){
        <div className="wide"><span>Source</span><b className="mono">{selected.sourceCommit||"—"}</b></div>
        <div className="wide"><span>Checksum</span><b className="mono">{selected.checksum||"—"}</b></div>
       </div>
-      <div className="orbitCheckLine"><span className={validationPassed?"ok":""}>Validation</span><span className={reviewApproved?"ok":""}>Approval</span><span className={artifactReady?"ok":""}>Artifact</span><span className={presentationReady?"ok":""}>Portal copy</span><span className={portalPublished?"ok":canPublish?"ready":""}>Portal</span></div>
+      <div className="orbitCheckLine"><span className={validationPassed?"ok":""}>Validation</span><span className={reviewApproved?"ok":""}>Approval</span><span className={artifactReady?"ok":""}>Artifact</span><span className={channelReady?"ok":""}>Channel</span><span className={presentationReady?"ok":""}>Portal copy</span><span className={portalPublished?"ok":canPublish?"ready":""}>Portal</span></div>
       <div className="orbitAdminActions">
        <button className="orbitAction orbitActionSecondary" type="button" onClick={()=>beginEdit(selected)}>Edit portal details</button>
        {!portalPublished&&!selected.publishedAt&&<>
@@ -235,6 +230,7 @@ export default function BaseDeploymentAdmin(){
        </>}
        {portalPublished&&<span className="state ready">Available to customers</span>}
       </div>
+      {!portalPublished&&!channelReady&&<small className="muted">Select an enabled customer-visible channel before publication.</small>}
       {!portalPublished&&!presentationReady&&<small className="muted">Add a customer-facing title and changelog before publication.</small>}
      </>:<div className="orbitEmptyCompact">Select a release to review.</div>}
     </div>
