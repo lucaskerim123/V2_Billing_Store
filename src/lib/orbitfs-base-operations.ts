@@ -21,7 +21,7 @@ function fingerprint(value:unknown){
 }
 export function baseIdempotencyKey(req:Request,body:any,required=true){
   const value=String(req.headers.get("idempotency-key")||body?.idempotencyKey||body?.idempotency_key||"").trim();
-  if(!value&&required)throw operationError("IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required for Base lifecycle operations.",400,false);
+  if(!value&&required)throw operationError("IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required for OrbitFS deployment operations.",400,false);
   if(value&&(value.length<8||value.length>200||!/^[A-Za-z0-9._:-]+$/.test(value)))throw operationError("IDEMPOTENCY_KEY_INVALID","Idempotency-Key must be 8-200 characters using letters, numbers, dot, underscore, colon or dash.",400,false);
   return value;
 }
@@ -71,7 +71,7 @@ export async function runBaseLifecycleOperation(input:{
 }){
   const {install,action}=input;
   const key=String(input.idempotencyKey||"").trim();
-  if(!key)throw operationError("IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required for Base lifecycle operations.",400,false);
+  if(!key)throw operationError("IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required for OrbitFS deployment operations.",400,false);
   const requestFingerprint=fingerprint({
     action,
     version:input.version||null,
@@ -86,9 +86,10 @@ export async function runBaseLifecycleOperation(input:{
     if(String(prior.request_fingerprint)!==requestFingerprint)throw operationError("IDEMPOTENCY_KEY_REUSE","This Idempotency-Key was already used for a different Base lifecycle request.",409,false,String(prior.id));
     if(prior.state==="completed")return {operation:prior,installation:await currentInstallation(String(install.id)),replayed:true};
     if(prior.state==="failed")throw operationError(String(prior.error_code||"BASE_OPERATION_FAILED"),String(prior.error_detail||"The previous Base lifecycle attempt failed."),409,false,String(prior.id));
-    throw operationError("OPERATION_IN_PROGRESS","A Base lifecycle operation with this Idempotency-Key is still in progress.",409,true,String(prior.id));
+    throw operationError("OPERATION_IN_PROGRESS","An OrbitFS deployment operation with this Idempotency-Key is still in progress.",409,true,String(prior.id));
   }
 
+  if(action==="base_update")throw operationError("SYSTEM_UPDATER_REQUIRED","Existing Base installations must use a published System Update package. Full Base releases are installation baselines.",409,false);
   const now=new Date().toISOString();
   const row={
     installation_id:install.id,
@@ -117,7 +118,7 @@ export async function runBaseLifecycleOperation(input:{
         throw operationError("OPERATION_IN_PROGRESS","This Base lifecycle request is already running.",409,true,String(same.id));
       }
       const active=await activeOperation(String(install.id));
-      throw operationError("OPERATION_IN_PROGRESS","Another Base lifecycle operation is already running for this installation.",409,true,active?.id||null);
+      throw operationError("OPERATION_IN_PROGRESS","Another OrbitFS deployment operation is already running for this installation.",409,true,active?.id||null);
     }
     throw created.error;
   }
