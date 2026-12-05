@@ -4,7 +4,7 @@ import {composeBaseReleaseFiles} from "@/lib/base-update-patches.mjs";
 import {gunzipSync} from "node:zlib";
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
-import {masterDownloadReleaseArtifact,masterExecuteDeployment,masterReleases,masterRequest,type MasterDeploymentResult} from "@/lib/master-api";
+import {claimExecutionLease,masterDownloadReleaseArtifact,masterExecuteDeployment,masterReleases,masterRequest,type MasterDeploymentResult} from "@/lib/master-api";
 import {releaseDatabasePackageReferences,releaseHasDatabasePackageContract,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
 import {billingOrbitfsConfig,configureVercel,resolveProductionUrl,refreshBasePanelUrlEnv,ensureSelectedBaseVercelAliasOnDeployment,checkPublicPanelHealth,ensureStandardPanelProtection,customerInstallationDbSecret,customerVercelCredentials,ensureVercelProject,ensureCustomerDatabaseRuntimeAccess,event,requireSystem,supabaseApi,vercelApi,type DeployAction} from "@/lib/orbitfs-deployment";
 import {resolveInitializedBaseRelease,assertInitializedBaseArtifact} from "@/lib/base-install-contract.mjs";
@@ -795,8 +795,8 @@ function normalizedHttpsOrigin(value:any){
     return url.origin;
   }catch{return null}
 }
-async function selectedEngineHostState(install:any){
-  if(!install?.supabase_project_ref||!install?.database_initialized_at)return null;
+async function selectedEngineHostState(install:any,strict=false){
+  if(!install?.supabase_project_ref||!install?.database_initialized_at){if(strict)fail("Customer database is unavailable for inventory",409,"UPDATER_INVENTORY_UNAVAILABLE");return null;}
   try{
     const result=await supabaseApi(String(install.auth_user_id),`/projects/${encodeURIComponent(String(install.supabase_project_ref))}/database/query`,{
       method:"POST",
@@ -805,9 +805,9 @@ async function selectedEngineHostState(install:any){
     const row=managementRows(result)[0]||null;
     const state=row?.value&&typeof row.value==="object"&&!Array.isArray(row.value)?row.value:null;
     if(!state)return null;
-    if(String(state.installationId||"").trim()!==String(install.installation_id||"").trim())return null;
+    if(String(state.installationId||"").trim()!==String(install.installation_id||"").trim()){if(strict)fail("Engine inventory belongs to another installation",409,"ENGINE_INSTALLATION_MISMATCH");return null;}
     return state;
-  }catch{return null}
+  }catch(error){if(strict)throw error;return null}
 }
 // Read the installed flags from the Base-owned customer database. Entitlement
 // alone never makes an add-on an update target. Query failures are explicit so
@@ -827,6 +827,25 @@ async function selectedInstalledAddons(install:any):Promise<string[]>{
     fail("Could not verify installed add-ons from the Base customer database",503,"UPDATER_ADDON_INVENTORY_UNAVAILABLE",true);
   }
   return [...new Set(rows!.map(row=>String(row?.id||"").trim().toLowerCase()).filter(id=>["mcp","apex","studio"].includes(id)))];
+}
+async function verifiedInstalledInventory(install:any){
+  const baseProjectId=String(install.vercel_project_id||"").trim(),baseDeploymentId=String(install.vercel_deployment_id||"").trim();
+  if(!baseProjectId||!baseDeploymentId)fail("A registered Base project and deployment are required for updates",409,"BASE_INSTALLATION_REQUIRED");
+  const base=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(baseDeploymentId));
+  if(String(base?.projectId||"")!==baseProjectId||String(base?.readyState||base?.state||"").toUpperCase()!=="READY")fail("The registered Base deployment is not ready in its recorded project",409,"BASE_INVENTORY_UNVERIFIED");
+  const state=await selectedEngineHostState(install,true);
+  const addons=await selectedInstalledAddons(install);
+  const connection=install.metadata?.updaterConnection;
+  const registeredProject=String(state?.projectId||"").trim(),registeredDeployment=String(state?.deploymentId||"").trim();
+  if(state?.pendingDeploymentId)fail("An Engine deployment is pending; reconcile before updating",409,"ENGINE_OPERATION_PENDING");
+  if(!registeredProject&&!registeredDeployment){
+    if(addons.length||connection?.engineProjectId)fail("Engine inventory is inconsistent with the registered customer state",409,"ENGINE_INVENTORY_UNVERIFIED");
+    return {base:true,baseProjectId,baseDeploymentId,engineHost:false,addons:[] as string[]};
+  }
+  if(!registeredProject||!registeredDeployment)fail("Engine project or deployment identity is incomplete",409,"ENGINE_INVENTORY_UNVERIFIED");
+  const engine=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(registeredDeployment));
+  if(String(engine?.projectId||"")!==registeredProject||String(engine?.readyState||engine?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(engine,String(install.installation_id)))fail("The registered Engine deployment provenance or readiness could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
+  return {base:true,baseProjectId,baseDeploymentId,engineHost:true,engineProjectId:registeredProject,engineDeploymentId:registeredDeployment,addons};
 }
 async function verifiedSelectedEngineHostUrl(install:any,state:any,projectId:string,projectName:string,deploymentId:string|null){
   const selected=normalizedHttpsOrigin(state?.hostUrl);
@@ -1214,7 +1233,11 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
   const activeBasePatchChain=Array.isArray(install.metadata?.baseUpdater?.patchChain)?install.metadata.baseUpdater.patchChain:[];
   if(wantsPanel&&String(activeBasePatchChain.at(-1)?.releaseId||"")!==releaseId)
     fail("Base patch rollback history does not match the latest applied Update",409,"BASE_UPDATE_ROLLBACK_CHAIN_MISMATCH");
-  await masterExecuteDeployment({action:"rollback",rollbackScope:"update",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,components});
+  const authorizationInput={action:"rollback",rollbackScope:"update",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,projectId:install.vercel_project_id,components};
+  await claimExecutionLease(authorizationInput);
+  const authorization=await masterExecuteDeployment({...authorizationInput,installedInventory:await verifiedInstalledInventory(install)});
+  const authorized=[...(authorization.componentPlan?.executionComponents||[])].sort();
+  if(JSON.stringify(authorized)!==JSON.stringify([...components].sort()))fail("Rollback must match the exact applied component scope",409,"UPDATE_ROLLBACK_SCOPE_MISMATCH");
   await event(install,"update.rollback.started","info",`Rolling back OrbitFS Update ${releaseVersion}`,{releaseId,components,reason:rollbackReason});
   let engineResult:any=null,panelResult:any=null;
   try{
@@ -1323,7 +1346,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   // preflight instead of leaving an ambiguous, apparently running Update.
   let deploymentAuthorization:MasterDeploymentResult|null=null;
   try{
-    deploymentAuthorization=await masterExecuteDeployment({action,releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version),previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null});
+    const authorizationInput={action,releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version),previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null};
+    await claimExecutionLease(authorizationInput);
+    deploymentAuthorization=await masterExecuteDeployment({...authorizationInput,...(action==="update"?{installedInventory:await verifiedInstalledInventory(install)}:{})});
   }catch(error:any){
     const code=String(error?.code||"LICENSE_MANAGER_AUTHORIZATION_FAILED").trim();
     const message=errorMessage(error,"License Manager declined deployment authorization");
@@ -1388,6 +1413,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       installedAddons
     );
     const components:string[]=selectedTargets.components;
+    if(JSON.stringify([...components].sort())!==JSON.stringify([...authoritativeComponents].sort()))fail("Installed component state changed after authorization; reconcile before applying this update",409,"UPDATE_INVENTORY_CHANGED");
     const skippedComponents=bundleComponents.filter(component=>!components.includes(component));
     if(deploymentAuthorization?.notApplicable===true||!components.length){
       await event(install,"update.skipped","ok",`OrbitFS Update ${release.version} has no applicable targets for this installation`,{releaseId:release.id,releaseComponents:bundleComponents,skippedComponents,componentPlan:deploymentAuthorization?.componentPlan||null});
