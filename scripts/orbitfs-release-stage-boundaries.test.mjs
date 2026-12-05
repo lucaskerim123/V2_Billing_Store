@@ -41,3 +41,29 @@ test("customer updater mounts once and all existing deployment execution entry p
   assert.ok(!source.includes("await rollbackCustomerUpdate("),route);
  }
 });
+
+test("tracked deployment claims bind the exact local operation to License Manager before provider execution",()=>{
+ const api=read("src/lib/master-api.ts");
+ const context=read("src/lib/orbitfs-execution-context.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const executor=read("src/lib/orbitfs-customer-deployer.ts");
+ assert.match(context,/AsyncLocalStorage<ExecutionLease>/);
+ assert.match(api,/await lease.persistClaim\?\.\(/);
+ assert.match(api,/await operationRequest\(lease,"acquire"\)/);
+ assert.match(api,/lease\?\{operationId:lease.operationId\}/);
+ assert.match(ledger,/await withExecutionLease\(lease,/);
+ assert.match(executor,/await claimExecutionLease\(authorizationInput\)/);
+ assert.match(executor,/installedInventory:await verifiedInstalledInventory\(install\)/);
+ assert.match(executor,/UPDATE_INVENTORY_CHANGED/);
+});
+test("stale or uncertain executions retain ownership; successful finish requires provider readiness",()=>{
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const stale=ledger.slice(ledger.indexOf("export async function expireStaleBaseOperations"),ledger.indexOf("async function operationByKey"));
+ assert.match(stale,/OPERATION_RECONCILIATION_REQUIRED/);
+ assert.doesNotMatch(stale,/state:"failed"|completed_at:/);
+ assert.match(ledger,/heartbeatExecutionLease\(lease\)/);
+ assert.match(ledger,/provider\?\.projectId/);
+ assert.match(ledger,/await finishExecutionLease\(lease,"completed"/);
+ assert.match(ledger,/settled\?\{state:"failed"/);
+ assert.match(ledger,/providerReconciliationRequired:!settled/);
+});
