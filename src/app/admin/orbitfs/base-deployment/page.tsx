@@ -222,6 +222,7 @@ export default function BaseDeploymentAdmin(){
         <button className="orbitAction orbitActionSecondary" type="button" disabled={busy!==""||!targetChannel||!validationPassed||!reviewApproved} onClick={()=>void changeChannel()}>{busy==="channel"?"Changing…":"Create channel candidate"}</button>
         <button className={"orbitAction "+(canPublish?"orbitActionPrimary":"orbitActionSecondary")} type="button" disabled={busy!==""||!canPublish} onClick={()=>void publishBase()}>{busy==="publish"?"Publishing…":"Publish to Customer Portal"}</button>
        </>}
+       {!portalPublished&&!selected.publishedAt&&selected.reviewStatus==="approved"&&<button className="orbitAction orbitActionDanger" type="button" disabled={busy!==""} onClick={()=>void returnToDev(selected)}>Return to Dev for rework</button>}
        {selected.status==="withdrawn"&&Boolean(selected.publishedAt)&&<>
         <button className="orbitAction orbitActionPrimary" type="button" disabled={busy!==""||!canRepublish} onClick={()=>void republishBase(selected)}>{busy==="republish:"+selected.id?"Republishing…":"Republish to Customer Portal"}</button>
         {selected.billingPresentation&&<button className="orbitAction orbitActionDanger" type="button" disabled={busy!==""} onClick={()=>void deleteBillingCopy(selected)}>{busy==="delete-copy:"+selected.id?"Deleting…":"Delete Billing copy"}</button>}
