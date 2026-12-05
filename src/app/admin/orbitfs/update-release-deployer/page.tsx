@@ -46,7 +46,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
    if(!cr.ok)throw Error(cj.error||"Could not load shared release channels from License Manager");
    const rows=(Array.isArray(j.releases)?j.releases:[]).filter((x:any)=>String(x.releaseType||x.release_type||"").toLowerCase()==="update");
    setReleases(rows);
-   setChannels((Array.isArray(cj.channels)?cj.channels:[]).filter((x:any)=>x.enabled!==false&&x.customer_visible!==false));
+   setChannels((Array.isArray(cj.channels)?cj.channels:[]).filter((x:any)=>x.enabled===true&&x.customer_visible===true));
    setSelectedId(current=>rows.some((x:UpdateRelease)=>x.id===current)?current:(rows.find((x:UpdateRelease)=>x.status!=="published"&&!x.publishedAt)?.id||rows[0]?.id||""));
   }catch(e:any){setMessage(e?.message||"Could not load Update release state")}finally{if(!silent)setBusy("")}
  }
@@ -64,15 +64,17 @@ export default function OrbitFSUpdateReleaseDeployer(){
  const reviewFailed=failedStatus(reviewStatus);
  const validationWorking=busy==="validate"||workingStatus(validationStatus);
  const reviewWorking=busy==="approve"||busy==="reject"||workingStatus(reviewStatus);
- const presentationReady=Boolean(selected?.changelog);
+ const presentationReady=Boolean(String(selected?.changelog||"").trim());
+ const channelReady=channels.some(ch=>ch.channel===selected?.channel&&ch.enabled===true&&ch.customer_visible===true);
+ const artifactReady=/^[a-f0-9]{64}$/i.test(String(selected?.checksum||"").trim());
  const rolloutPublishable=String(selected?.rollout||"public").toLowerCase()!=="internal";
- const finalReviewReady=Boolean(selected?.checksum&&selected?.channel&&presentationReady&&rolloutPublishable);
+ const finalReviewReady=Boolean(artifactReady&&channelReady&&presentationReady&&rolloutPublishable);
  const finalReviewWorking=busy==="channel"||busy==="edit";
  const portalPublished=selected?.status==="published";
  const publicationWorking=busy==="publish"||workingStatus(selected?.status);
- const canPublish=Boolean(selected&&!portalPublished&&!selected.publishedAt&&validationPassed&&reviewApproved&&finalReviewReady);
+ const canPublish=Boolean(selected?.status==="draft"&&!selected.publishedAt&&validationPassed&&reviewApproved&&finalReviewReady);
  const canRepublish=Boolean(selected?.status==="withdrawn"&&selected.publishedAt&&validationPassed&&reviewApproved&&finalReviewReady);
- const blockers=[!reviewApproved&&"Technical approval",!validationPassed&&"Validation",!selected?.checksum&&"Artifact checksum",!selected?.channel&&"Customer channel",!presentationReady&&"Customer changelog",!rolloutPublishable&&"Internal rollout cannot publish"].filter(Boolean) as string[];
+ const blockers=[!reviewApproved&&"Technical approval",!validationPassed&&"Validation",!artifactReady&&"Artifact checksum",!channelReady&&"Customer channel",!presentationReady&&"Customer changelog",!rolloutPublishable&&"Internal rollout cannot publish"].filter(Boolean) as string[];
  const stageClass=(state:"done"|"active"|"working"|"error"|"idle")=>"orbitStage "+(state==="idle"?"":state);
  const intakeStage=selected?"done":"active";
  const validationStage=pipelineError===2||validationFailed?"error":validationWorking?"working":validationPassed?"done":selected?"active":"idle";
@@ -89,39 +91,11 @@ export default function OrbitFSUpdateReleaseDeployer(){
   if(!selected)return;
   setBusy("edit");setMessage("");setPipelineError(null);
   try{
-   const r=await fetch("/api/admin/orbitfs/release-presentation",{method:"PATCH",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,...draft})});
+   const r=await fetch("/api/admin/orbitfs/release-presentation",{method:"PATCH",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,title:draft.title,description:draft.description,changelog:draft.changelog,customer_notes:draft.customer_notes,internal_notes:draft.internal_notes,severity:draft.severity,required:draft.required,rollout:draft.rollout})});
    const j=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(j.error||"Could not update release");
    setEditing(false);setMessage("Update release details saved.");await load({preserveMessage:true});
   }catch(e:any){setPipelineError(4);setMessage(e?.message||"Could not update release")}finally{setBusy("")}
- }
- async function reviewAction(action:"validate"|"approve"|"reject",confirmedReason=""){
-  if(!selected)return;
-  const reason=confirmedReason.trim();
-  if(action==="reject"&&!reason){
-   setConfirmReason("");
-   setConfirmState({
-    title:"Reject Update release?",
-    description:"Rejecting this release returns it to the technical rework path. Enter the reason that should be recorded with the License Manager review decision.",
-    confirmLabel:"Reject release",
-    danger:true,
-    reasonLabel:"Rejection reason",
-    run:value=>void reviewAction("reject",value)
-   });
-   return;
-  }
-  setBusy(action);setMessage("");setPipelineError(null);
-  try{
-   const r=await fetch("/api/admin/orbitfs/release-handoff",{method:"POST",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,action,reason:reason||undefined})});
-   const j=await r.json().catch(()=>({}));
-   if(!r.ok)throw Error(j.error||("Could not "+action+" update release"));
-   setMessage(action==="validate"?"Technical validation passed in License Manager.":action==="approve"?"Update technically approved in License Manager.":selected.status==="withdrawn"?"Update rejected and returned to Dev Panel Stage 1.":"Update rejected in License Manager and returned to Dev Panel.");
-   await load({preserveMessage:true});
-  }catch(e:any){
-   setPipelineError(action==="validate"?2:3);
-   setMessage(e?.message||("Could not "+action+" update release"));
-   await load({preserveMessage:true});
-  }finally{setBusy("")}
  }
  async function setChannel(){
   if(!selected||!targetChannel||targetChannel===selected.channel)return;
@@ -150,9 +124,10 @@ export default function OrbitFSUpdateReleaseDeployer(){
   }
   setBusy("publish");setMessage("");setPipelineError(null);
   try{
-   const r=await fetch("/api/admin/orbitfs/release-publish",{method:"POST",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id})});
+   const r=await fetch("/api/admin/orbitfs/release-publish",{method:"POST",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,releaseType:"update"})});
    const j=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(j.error||"Could not publish update");
+   if(j?.release?.id!==selected.id||j?.release?.status!=="published")throw Error("License Manager did not confirm publication of the selected Update release.");
    setMessage("Update published to the customer portal.");await load({preserveMessage:true});
   }catch(e:any){setPipelineError(5);setMessage(e?.message||"Could not publish update")}finally{setBusy("")}
  }
@@ -241,8 +216,8 @@ export default function OrbitFSUpdateReleaseDeployer(){
 
  return <main className="orbitAdminPage">
   <header className="orbitAdminHeader">
-   <div><p className="eyebrow">ORBITFS CONTROL · DEPLOYED SYSTEM UPDATES</p><h1>Update releases</h1><p className="muted">Update releases patch existing OrbitFS installations. A verified Update may include Base/inner-deployer files, Shared Engine Host changes, MCP, APEX, Studio and approved database migrations. License Manager remains technical authority.</p></div>
-   <div className="orbitAdminActions"><button className="orbitAction orbitActionSecondary" onClick={()=>void load()} disabled={busy==="load"}>{busy==="load"?"Refreshing…":"Refresh"}</button><a className="buttonlink orbitAction orbitActionSecondary" href="https://lm.incendiarynetworks.cc/releases/update" target="_blank" rel="noreferrer">Open License Manager</a></div>
+   <div><p className="eyebrow">ORBITFS CONTROL · DEPLOYED SYSTEM UPDATES</p><h1>System Updates — final review</h1><p className="muted">Update releases patch existing OrbitFS installations. A verified Update may include Base/inner-deployer files, Shared Engine Host changes, MCP, APEX, Studio and approved database migrations. License Manager remains technical authority.</p></div>
+   <div className="orbitAdminActions"><button className="orbitAction orbitActionSecondary" onClick={()=>void load()} disabled={busy==="load"}>{busy==="load"?"Refreshing…":"Refresh"}</button><a className="buttonlink orbitAction orbitActionSecondary" href="https://lm.incendiarynetworks.cc/releases" target="_blank" rel="noreferrer">Open License Manager</a></div>
   </header>
 
   {message&&<div className="orbitInlineNotice">{message}</div>}
@@ -280,7 +255,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
        <div className="wide"><span>Components</span><b>{selected.components?.length?selected.components.join(", "):"—"}</b></div>
        <div className="wide"><span>Checksum</span><b className="mono">{selected.checksum||"—"}</b></div>
       </div>
-      <div className="orbitCheckLine"><span className={validationPassed?"ok":validationFailed?"error":""}>Validation</span><span className={reviewApproved?"ok":reviewFailed?"error":""}>Technical approval</span><span className={selected.checksum?"ok":""}>Artifact</span><span className={selected.channel?"ok":""}>Channel</span><span className={presentationReady?"ok":""}>Customer presentation</span><span className={portalPublished?"ok":canPublish?"ready":""}>Portal</span></div>{blockers.length>0&&!portalPublished&&<div className="orbitReviewBlockers"><b>Final review blocked by</b><div>{blockers.map(item=><span key={item}>{item}</span>)}</div></div>}
+      <div className="orbitCheckLine"><span className={validationPassed?"ok":validationFailed?"error":""}>Validation</span><span className={reviewApproved?"ok":reviewFailed?"error":""}>Technical approval</span><span className={artifactReady?"ok":""}>Artifact</span><span className={channelReady?"ok":""}>Channel</span><span className={presentationReady?"ok":""}>Customer presentation</span><span className={portalPublished?"ok":canPublish?"ready":""}>Portal</span></div>{blockers.length>0&&!portalPublished&&<div className="orbitReviewBlockers"><b>Final review blocked by</b><div>{blockers.map(item=><span key={item}>{item}</span>)}</div></div>}
       <div className="orbitFinalReview">
        <div>
         <label>Customer channel</label>
@@ -291,7 +266,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
          </select>
          <button className="orbitAction orbitActionChannel" disabled={selected.status==="published"||busy==="channel"||!targetChannel||targetChannel===selected.channel||!reviewApproved||!validationPassed} onClick={()=>void setChannel()}>{busy==="channel"?"Setting…":"Set channel"}</button>
         </div>
-        <small className="muted">Changing channel creates the approved customer-publication revision in License Manager; it does not redo technical validation.</small>
+        <small className="muted">Changing channel creates a candidate in License Manager. The target channel must satisfy its authoritative validation and approval gates.</small>
        </div>
        <div>
         <b>Final publication review</b>
@@ -302,9 +277,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
       </div>
       {selected.validation?.status==="failed"&&<div className="orbitValidationList">{(selected.validation.checks||[]).filter(c=>!c.ok).map((c,i)=><div key={c.key||i}><b>{c.key||"Validation check"}</b><span>{c.message||"Validation failed."}</span>{c.fix&&<small>Fix: {c.fix}</small>}</div>)}</div>}
       <div className="orbitAdminActions">
-       {!portalPublished&&!selected.publishedAt&&validationPassed!==true&&<button className="orbitAction orbitActionPrimary" onClick={()=>void reviewAction("validate")} disabled={!!busy}>{busy==="validate"?"Validating…":"Run technical validation"}</button>}
-       {!portalPublished&&!selected.publishedAt&&validationPassed===true&&selected.reviewStatus!=="approved"&&<button className="orbitAction orbitActionPrimary" onClick={()=>void reviewAction("approve")} disabled={!!busy}>{busy==="approve"?"Approving…":"Approve technical review"}</button>}
-       {!portalPublished&&!selected.publishedAt&&selected.reviewStatus!=="rejected"&&<button className="orbitAction orbitActionDanger" onClick={()=>void reviewAction("reject")} disabled={!!busy}>{busy==="reject"?"Rejecting…":"Reject release"}</button>}
+       {!portalPublished&&!selected.publishedAt&&selected.reviewStatus!=="rejected"&&<button className="orbitAction orbitActionDanger" onClick={()=>void returnToDev(selected)} disabled={!!busy}>Return to Dev for rework</button>}
        {selected.status==="withdrawn"&&Boolean(selected.publishedAt)&&<>
         <button className="orbitAction orbitActionPublish" onClick={()=>void republish(selected)} disabled={!!busy||!canRepublish}>{busy==="republish:"+selected.id?"Republishing…":"Republish to customers"}</button>
         {selected.billingPresentation&&<button className="orbitAction orbitActionDanger" onClick={()=>void deleteBillingCopy(selected)} disabled={!!busy}>{busy==="delete-copy:"+selected.id?"Deleting…":"Delete Billing copy"}</button>}
@@ -367,8 +340,8 @@ export default function OrbitFSUpdateReleaseDeployer(){
      <label className="wide">Customer changelog<textarea rows={6} value={draft.changelog} onChange={e=>setDraft({...draft,changelog:e.target.value})}/><small className="muted">Customer-facing only. Editing this does not alter the validated artifact or technical changelog.</small></label>
      <label className="wide">Customer notes<textarea rows={4} value={draft.customer_notes} onChange={e=>setDraft({...draft,customer_notes:e.target.value})}/></label>
      <label className="wide">Internal final-review notes<textarea rows={3} value={draft.internal_notes} onChange={e=>setDraft({...draft,internal_notes:e.target.value})}/></label>
-     <label>Minimum Base<input value={draft.minimum_version} onChange={e=>setDraft({...draft,minimum_version:e.target.value})}/></label>
-     <label>Rollback version<input value={draft.rollback_version} onChange={e=>setDraft({...draft,rollback_version:e.target.value})}/></label>
+     <label>Minimum Base (technical)<input readOnly value={draft.minimum_version}/></label>
+     <label>Rollback version (technical)<input readOnly value={draft.rollback_version}/></label>
      <label className="orbitCheckLabel"><input type="checkbox" checked={draft.required} onChange={e=>setDraft({...draft,required:e.target.checked})}/> Required update</label>
     </div>
     <div className="orbitAdminActions"><button className="orbitAction orbitActionPrimary" onClick={()=>void savePresentation()} disabled={busy==="edit"}>{busy==="edit"?"Saving…":"Save review changes"}</button><button className="orbitAction orbitActionQuiet" onClick={()=>setEditing(false)}>Cancel</button></div>
