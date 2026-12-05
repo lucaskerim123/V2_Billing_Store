@@ -21,7 +21,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
   const selectedSection=embedded?embeddedSection:section;
   const baseNav:{key:BaseManagementSection;label:string}[]=[
     {key:"overview",label:"Overview"},
-    {key:"updates",label:"Base updates"},
+    {key:"updates",label:"System updates"},
     {key:"connections",label:"Connections"},
     {key:"domain",label:"Domain"},
     {key:"technical",label:"Technical"},
@@ -403,18 +403,16 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     }
   }
   async function selectVercelTeam(){setBusy("vercel-team");const r=await fetch("/api/orbitfs/providers/vercel",{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({action:"select_team",teamId:vercelTeamId||null})}),j=await r.json().catch(()=>({}));setBusy("");setMsg(r.ok?"Vercel deployment account updated.":apiError(j,"Could not select that Vercel team."));if(r.ok)await load()}
-  async function deploy(action:"deploy"|"base_update"|"rollback"|"redeploy",version?:string,releaseId?:string,confirmed=false,confirmedReason=""){
+  async function deploy(action:"deploy"|"rollback"|"redeploy",version?:string,releaseId?:string,confirmed=false,confirmedReason=""){
     if(!install)return;
     if(activeOperation){setMsg(label(activeOperation.action)+" is already "+label(activeOperation.state)+". Deployment status below will update automatically.");return}
     if(action==="deploy"&&!releaseId&&!pendingBaseForceReinstall){releaseId=String(install.release_id||"");version=String(install.release_version||"");}
-    const actionLabel=action==="base_update"?"Update Base":action==="redeploy"?"Redeploy published Base":action==="rollback"?"Rollback Base":"Install Base";
+    const actionLabel=action==="redeploy"?"Redeploy published Base":action==="rollback"?"Rollback Base":"Install Base";
     if(!confirmed){
       const target=version?" to "+version:"";
       const description=action==="rollback"
         ?"Roll back the current Base deployment through the authorised Base recovery flow. Enter a reason so the rollback is recorded in deployment history."
-        :action==="base_update"
-          ?"Apply the selected published Base release in the existing customer Vercel project."
-          :action==="redeploy"
+        :action==="redeploy"
             ?"Redeploy the current published Base release in the existing customer Vercel project."
             :"Install the selected published Base release into the configured customer environment.";
       askConfirm({title:actionLabel+target+"?",description,confirmLabel:actionLabel,danger:action==="rollback",reasonRequired:action==="rollback"},reason=>void deploy(action,action==="rollback"?undefined:version,releaseId,true,reason));
@@ -425,7 +423,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(action==="rollback")version=undefined;
     if(action==="deploy")setSiteStep(5);
     const isBase=true;
-    const baseAction=action==="deploy"?(deploymentNeedsAttention&&!pendingBaseForceReinstall?"retry":"install"):action==="base_update"?"update":action;
+    const baseAction=action==="deploy"?(deploymentNeedsAttention&&!pendingBaseForceReinstall?"retry":"install"):action;
     const endpoint=isBase
       ?`/api/orbitfs/installations/${install.id}/base/${baseAction}`
       :`/api/orbitfs/installations/${install.id}/deploy`;
@@ -440,7 +438,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       const r=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify(payload)});
       const j=await r.json().catch(()=>({}));
       if(r.ok){
-        setMsg(action==="base_update"?"Base update to "+(version||"the latest release")+" completed in the existing Vercel project.":action==="redeploy"?"Published Base "+(latestBase||"release")+" redeployed in the existing Vercel project.":"OrbitFS "+actionLabel.toLowerCase()+" completed.");
+        setMsg(action==="redeploy"?"Published Base "+(latestBase||"release")+" redeployed in the existing Vercel project.":"OrbitFS "+actionLabel.toLowerCase()+" completed.");
         pollCount.current=0;
         await load();
         return;
@@ -879,34 +877,11 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
             </div>
           </div>}
         </div>}
-        {selectedSection==="updates"&&<>
-        <div className="ob26SectionHead"><div><p className="ob26Kicker">BASE RELEASES</p><h2>Base updates</h2><p>Choose an approved published release, verify availability and manually request an update.</p></div></div>
-        {releaseRefreshWarning&&<p className="inlineStatus ob26RefreshWarning" role="alert">{releaseRefreshWarning}</p>}
-        <div className="orbitZipReleaseWorkspace">
-          <div id="orbit-control-release" className="orbitZipReleaseControls">
-            <label><span>Release channel</span><select value={selectedChannel} disabled={busy!==""||deploymentUnavailable||!infrastructureReady||Boolean(releaseRefreshWarning)} onChange={e=>void saveReleaseChannel(e.target.value)}>{availableBaseChannels.map((channel:string)=><option key={channel} value={channel}>{channel}</option>)}</select></label>
-            <label><span>Available Base release</span><select value={selectedBaseUpdateRelease?.id||""} disabled={busy!==""||!baseUpdateCandidates.length} onChange={e=>setSelectedReleaseId(e.target.value)}><option value="">{d?.releaseCatalogLoading?"Checking published releases…":baseUpdateCandidates.length?"Choose a newer release":sameVersionBaseRevisionAvailable?"Current package revision available":d?.baseReleaseDiscoveryByChannel?.[selectedChannel]?.available!==true?"Release authority unavailable":"No newer Base release"}</option>{baseUpdateCandidates.map((r:any)=><option key={r.id} value={r.id}>v{r.version} · {r.title||"OrbitFS Base"}</option>)}</select></label>
-            <button className="secondary orbitZipRefreshButton" disabled={busy!==""} onClick={()=>void refreshReleases()}>{busy==="refresh-releases"?"Refreshing…":"Refresh releases"}</button>
-          </div>
-          <div className="orbitZipReleaseMeta"><span>{baseUpdateCandidates.length?baseUpdateCandidates.length+" newer Base release"+(baseUpdateCandidates.length===1?"":"s")+" in "+selectedChannel:sameVersionBaseRevisionAvailable?"Current published Base "+latestBase+" has a newer package identity — redeploy required":d?.releaseCatalogLoading?"Checking published Base releases…":d?.baseReleaseDiscoveryByChannel?.[selectedChannel]?.available!==true?"Base release lookup unavailable":"No newer Base release in "+selectedChannel}</span><span>{d?.lastCheckedAt?"Checked "+new Date(d.lastCheckedAt).toLocaleString():"Release status not checked yet"}</span></div>
-        </div>
-
-        <div className="ob26LegacyStats">
-          <div className="portalStatCard"><span className="portalStatIcon">B</span><div><small>BASE</small><strong>{install.release_version}</strong><span>{selectedChannel} channel</span></div></div>
-          <div className="portalStatCard"><span className="portalStatIcon">D</span><div><small>DATABASE</small><strong>{install.schema_version||"ready"}</strong><span>{install.supabase_project_name||install.supabase_project_ref||"Supabase connected"}</span></div></div>
-          <div className="portalStatCard"><span className="portalStatIcon">V</span><div><small>VERCEL</small><strong>{install.vercel_project_name||"Connected"}</strong><span>{install.vercel_team_id||"Personal/default"}</span></div></div>
-          <div className="portalStatCard"><span className="portalStatIcon">B</span><div><small>BASE RELEASE STATUS</small><strong>{selectedBaseUpdateAvailable?"Base "+selectedBaseUpdateRelease.version:sameVersionBaseRevisionAvailable?"Base "+latestBase+" repackage":"Base "+String(install.release_version||"current")}</strong><span>{selectedBaseUpdateAvailable?"Published in "+selectedChannel:sameVersionBaseRevisionAvailable?"Current published Base package differs from the installed package":"No newer published Base release"}</span></div></div>
-        </div>
-
-        <div className="ob26ActionBar">
-          <div className="ob26ActionCopy"><small>NEXT ACTION</small><b>{selectedBaseUpdateAvailable&&settings.customer_base_updates_enabled?"Update Base "+install.release_version+" → "+selectedBaseUpdateRelease.version:sameVersionBaseRevisionAvailable&&settings.customer_deploy_enabled?"Redeploy current Base "+latestBase:d?.releaseCatalogLoading?"Checking published Base releases…":d?.baseReleaseDiscoveryByChannel?.[selectedChannel]?.available!==true?"Base release availability unverified":"OrbitFS Base is current"}</b><span>{selectedBaseUpdateAvailable&&settings.customer_base_updates_enabled?"The selected published Base release will update this existing Vercel project after its database migration chain is verified.":sameVersionBaseRevisionAvailable&&settings.customer_deploy_enabled?"License Manager has a newly published package for the same Base version. Redeploy installs the current authoritative package without inventing a second active release.":d?.releaseCatalogLoading?"Your installed Base is available while License Manager loads the Base release catalog.":d?.baseReleaseDiscoveryByChannel?.[selectedChannel]?.available!==true?"License Manager Base release discovery is unavailable. Existing installation status is shown, but new Base releases cannot be confirmed.":"Refresh Base releases at any time to check License Manager for newly published Base versions."}</span></div>
-          <div className="ob26ActionControls">
-            {selectedBaseUpdateAvailable&&settings.customer_base_updates_enabled?<button className="orbitHeroAction" disabled={busy!==""||deploymentUnavailable||!infrastructureReady||Boolean(releaseRefreshWarning)} onClick={()=>void deploy("base_update",String(selectedBaseUpdateRelease.version),String(selectedBaseUpdateRelease.id))}>{busy==="base_update"?"Updating Base…":"Update Base to "+selectedBaseUpdateRelease.version}</button>:sameVersionBaseRevisionAvailable&&settings.customer_deploy_enabled?<button className="orbitHeroAction" disabled={busy!==""||deploymentUnavailable||!infrastructureReady||Boolean(releaseRefreshWarning)} onClick={()=>void deploy("redeploy")}>{busy==="redeploy"?"Redeploying…":"Redeploy current Base "+latestBase}</button>:<button className="orbitHeroAction" disabled={busy!==""} onClick={()=>void refreshReleases()}>{busy==="refresh-releases"?"Refreshing…":"Check Base releases"}</button>}
-            <details className="orbitActionMenu"><summary>More</summary><div>{install.production_url&&<a className="buttonlink secondary" href={install.production_url} target="_blank" rel="noreferrer">Open Panel</a>}<button className="secondary" disabled={busy!==""||deploymentUnavailable||!infrastructureReady||!settings.customer_deploy_enabled} onClick={()=>void deploy("redeploy")}>Redeploy current Base {latestBase||install.release_version}</button><button className="secondary" disabled={busy!==""} onClick={()=>void sync(false)}>Refresh runtime status</button><button className="secondary" disabled={busy!==""} onClick={()=>void repairPublicUrl()}>{busy==="public-url-repair"?"Repairing…":"Repair / rescan public domain"}</button></div></details>
-          </div>
-        </div>
-        {!progressPending&&latestOperation?.state==="failed"&&<section className="panel ob26LastFailure"><div className="panelTitle"><div><p className="eyebrow">LAST BASE ATTEMPT</p><h2>Previous operation failed</h2><p className="muted">{latestOperation?.error_detail||"Check the deployment history for details."}</p></div><Link className="buttonlink secondary" href="/portal/orbitfs/base/history">View history</Link></div></section>}
-        </>}
+        {selectedSection==="updates"&&<section className="panel">
+          <div className="ob26SectionHead"><div><p className="ob26Kicker">SYSTEM UPDATER</p><h2>Updates to installed OrbitFS</h2><p>Existing Base, Engine and add-on updates are delivered as authorized System Update packages. Full Base installation releases are not incremental updates.</p></div></div>
+          <div className="listrow"><div><b>Installed Base {install.release_version||"—"}</b><span>{selectedChannel} channel · {install.vercel_project_name||"Existing installation"}</span></div></div>
+          <Link className="buttonlink orbitHeroAction" href="/portal/orbitfs/releases">Open System Updater</Link>
+        </section>}
         {selectedSection==="technical"&&<details id="orbit-control-technical" className="orbitZipTechnicalDetails" open>
           <summary><div><p className="eyebrow">TECHNICAL DETAILS</p><b>Infrastructure & installation identity</b></div><span>View details</span></summary>
           <div className="orbitZipControlGrid">
