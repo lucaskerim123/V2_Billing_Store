@@ -81,3 +81,19 @@ test("standalone Engine updater stages customer builds and preserves rollback ch
  assert.match(source,/ENGINE_ROLLBACK_CHECKPOINT_MISMATCH/);
  assert.match(source,/locallyCommitted=true;\s*const historyDeploymentId/);
 });
+
+test("database initialization is serialized with deployment and reports a database-only result",()=>{
+ const route=read("src/app/api/orbitfs/installations/[id]/initialize/route.ts");
+ const deployment=read("src/lib/orbitfs-deployment.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const migration=read("database/migrations/20261206120000_orbitfs_database_initialization_operation.sql");
+ assert.match(route,/runBaseLifecycleOperation\(\{install,action:"initialize"/);
+ assert.match(route,/baseIdempotencyKey\(req,body,true\)/);
+ const init=deployment.slice(deployment.indexOf("export async function initializeSupabaseDatabase"),deployment.indexOf("async function supabaseProjectKeys"));
+ assert.ok(init.indexOf("initializationOnly:true")<init.indexOf("await supabaseApi(install.auth_user_id,queryPath"));
+ assert.match(init,/lease.initialization.databaseSchemaSha256!==schemaAsset.sha256/);
+ assert.ok(init.indexOf("await verifyDatabaseRuntimeAccess")<init.indexOf("lease.databaseVerified=true"));
+ assert.match(ledger,/providerState:"database_verified"/);
+ assert.match(migration,/'initialize'/);
+ assert.doesNotMatch(migration,/drop index|delete from/i);
+});
