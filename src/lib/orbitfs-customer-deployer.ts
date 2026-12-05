@@ -3,7 +3,8 @@ import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
 import {composeBaseReleaseFiles} from "@/lib/base-update-patches.mjs";
 import {gunzipSync} from "node:zlib";
-import {createHash} from "node:crypto";
+import {createHash,createHmac} from "node:crypto";
+import {composeEngineSnapshot,type EngineInventoryFile} from "@/lib/orbitfs-engine-snapshot.mjs";
 import {licenseDb} from "@/lib/license-api";
 import {claimExecutionLease,masterDownloadReleaseArtifact,masterExecuteDeployment,masterReleases,masterRequest,type MasterDeploymentResult} from "@/lib/master-api";
 import {releaseDatabasePackageReferences,releaseHasDatabasePackageContract,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
@@ -13,7 +14,6 @@ import {customerReleaseChannels} from "@/lib/orbitfs-release-channels";
 import {reportDevPanelReleaseEvent} from "@/lib/dev-panel-events";
 import {errorMessage} from "@/lib/error-message";
 import {billingCustomerUserFilter} from "@/lib/billing-customer-identity.mjs";
-import {getMasterApiUrl} from "@/lib/license-master-config";
 
 const MAX_FILES=5000,MAX_FILE_BYTES=25*1024*1024,MAX_TOTAL_BYTES=70*1024*1024;
 const ORBITFS_UPDATER_PROTOCOL=2;
@@ -975,88 +975,217 @@ async function sharedEngineHostHealthy(hostUrl:string){
     return response.status<500;
   }catch{return false}
 }
-// Shared Engine is always executed by Base's Inner Deployer. Billing Store
-// coordinates the customer operation and reports its result; it must not
-// build or upload an independent Engine deployment.
-async function callBaseInnerDeployer(install:any,input:Record<string,unknown>){
+// Billing is the executor; License Manager is the sole release and lease authority.
+// Customer provider credentials never leave this execution layer.
+function engineExecutionLease(install:any,releaseId:string,components?:string[]){
   const lease=currentExecutionLease();
-  if(!lease?.authorized||!lease.acquired||lease.installationId!==String(install.installation_id))fail("Engine execution must belong to the active authorized Billing operation",409,"OPERATION_CONTEXT_REQUIRED");
-  const baseUrl=String(install.production_url||install.deployment_url||"").trim().replace(/\/+$/,"");
-  if(!/^https:\/\/[^/]+$/i.test(baseUrl))fail("Registered Base production URL is unavailable",409,"BASE_INNER_DEPLOYER_URL_REQUIRED");
-  const secret=await customerInstallationDbSecret(String(install.id));
-  const response=await fetch(baseUrl+"/api/store/update-engine",{
-    method:"POST",
-    headers:{
-      "content-type":"application/json",
-      "x-orbitfs-db-secret":secret,
-      "x-orbitfs-installation-id":String(install.installation_id||"")
-    },
-    body:JSON.stringify({...input,authorityOperationId:lease!.operationId,authorityReleaseId:lease!.releaseId,authorityComponents:(lease!.executionComponents||[]).filter(component=>component!=="base")}),
-    redirect:"error",
-    cache:"no-store",
-    signal:AbortSignal.timeout(120000)
-  });
-  const body:any=await response.json().catch(()=>({}));
-  if(!response.ok&&response.status!==202){
-    const code=String(body?.code||"BASE_INNER_DEPLOYER_FAILED");
-    fail(errorMessage(body?.error||body?.message||body,"Base Inner Deployer rejected the Engine update"),
-      response.status>=500?502:response.status,code,response.status>=500);
-  }
-  if(body?.ok!==true)fail("Base Inner Deployer did not confirm the operation",502,"BASE_INNER_DEPLOYER_INVALID_RESPONSE",true);
-  return body;
+  if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==releaseId)fail("Engine execution requires the exact active License Manager operation",409,"OPERATION_CONTEXT_REQUIRED");
+  if(components&&JSON.stringify([...components].sort())!==JSON.stringify([...(lease!.executionComponents||[])].filter(c=>c!=="base").sort()))fail("Engine execution targets differ from authority scope",409,"UPDATE_SCOPE_INVALID");
+  return lease!;
 }
-async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBundle,engine:Package,channel:string,components:string[]){
-  // Physical installation and provenance are verified before entering this
-  // operation; the Base endpoint performs its own licence and release checks.
-  const connection=await updaterConnection(install);
-  const {token,teamId}=await customerVercelCredentials(String(install.auth_user_id));
-  const masterApiBase=await getMasterApiUrl();
-  const updaterProviderBase=`${masterApiBase.replace(/\/+$/,"")}/updater`;
-  const input={mode:"apply",releaseId:String(release.id),releaseChannel:channel,components,updaterProviderBase,vercelToken:token,teamId:teamId||""};
-  let body=await callBaseInnerDeployer(install,input);
-  // Engine Vercel builds are asynchronous. Resolve status through Base so
-  // Billing never takes over provider-side Engine execution.
-  for(let attempt=0;attempt<30&&body.waiting===true;attempt++){
-    await new Promise(resolve=>setTimeout(resolve,10000));
-    body=await callBaseInnerDeployer(install,{mode:"refresh",vercelToken:token,teamId:teamId||""});
-  }
-  if(body.waiting===true)fail("Base Inner Deployer has not finished the Engine update",504,"BASE_INNER_DEPLOYER_PENDING",true);
-  const host=body.host&&typeof body.host==="object"?body.host:{};
-  const deploymentId=String(host.deploymentId||"").trim();
-  const hostUrl=String(host.hostUrl||connection.engineHostUrl||"").trim();
-  if(!deploymentId||!hostUrl)fail("Base Inner Deployer returned no verified Engine deployment",502,"BASE_INNER_DEPLOYER_INCOMPLETE",true);
-  return {
-    deploymentId,
-    deploymentUrl:String(host.deploymentUrl||hostUrl),
-    hostUrl,
-    state:"ready",
-    previousDeploymentId:connection.engineDeploymentId,
-    componentVersions:engine.componentVersions||{},
-    updatePlan:{executor:"base-inner-deployer",components,projectId:String(host.projectId||connection.engineProjectId)}
+async function engineSettingsQuery(install:any,query:string){
+  if(!install.supabase_project_ref||!install.database_initialized_at)fail("Customer database is unavailable",409,"UPDATER_INVENTORY_UNAVAILABLE");
+  const response=await supabaseApi(String(install.auth_user_id),"/projects/"+encodeURIComponent(String(install.supabase_project_ref))+"/database/query",{method:"POST",body:JSON.stringify({query})});
+  return managementRows(response);
+}
+async function readEngineSetting(install:any,key:string){
+  return (await engineSettingsQuery(install,"select value from public.orbitfs_settings where scope_type='global' and scope_id='' and key="+sqlLiteral(key)+" limit 1;"))[0]?.value??null;
+}
+function checkpointKey(id:string){if(!/^[a-f0-9-]{36}$/i.test(id))fail("Invalid Engine recovery operation identity",409,"ENGINE_CHECKPOINT_INVALID");return "updates.billing_engine_checkpoint."+id;}
+function jsonSql(value:unknown){return sqlLiteral(JSON.stringify(value))+"::jsonb";}
+async function writeEngineCheckpoint(install:any,id:string,value:any){
+  await engineSettingsQuery(install,"insert into public.orbitfs_settings(scope_type,scope_id,key,value,updated_at) values('global','',"+sqlLiteral(checkpointKey(id))+","+jsonSql(value)+",now()) on conflict(scope_type,scope_id,key) do update set value=excluded.value,updated_at=now();");
+}
+async function productionEngineDeployment(install:any,projectId:string){
+  const project=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId));
+  if(String(project?.id||"")!==projectId)fail("Engine project identity could not be verified",409,"ENGINE_PROJECT_MISMATCH");
+  const id=String(project?.targets?.production?.id||project?.targets?.production?.uid||"").trim();
+  if(!id)fail("Vercel did not report the current production Engine deployment",409,"ENGINE_PRODUCTION_UNVERIFIED");
+  return {project,id};
+}
+async function verifyEngineDeployment(install:any,id:string,projectId:string){
+  const provider=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(id));
+  if(String(provider?.id||provider?.uid||"")!==id||String(provider?.projectId||"")!==projectId||String(provider?.readyState||provider?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(provider,String(install.installation_id)))fail("Engine deployment identity, readiness or provenance could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
+  return provider;
+}
+function flattenEngineFileTree(nodes:unknown){
+  const result=new Map<string,string>();
+  const visit=(items:unknown,prefix="")=>{
+    if(!Array.isArray(items))fail("Vercel returned an incomplete Engine source tree",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+    for(const node of items as any[]){
+      const name=String(node?.name||"");
+      if(!name||name==="."||name===".."||name.includes("/")||name.includes("\\"))fail("Vercel returned an invalid Engine source tree",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+      const path=prefix?prefix+"/"+name:name;
+      if(node.type==="directory")visit(node.children,path);
+      else if(node.type==="file"&&node.uid&&!result.has(path))result.set(path,String(node.uid));
+      else fail("Vercel returned an incomplete or duplicate Engine file identity",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+    }
   };
+  visit(nodes);return result;
 }
-
-async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
-  const connection=await updaterConnection(install);
-  const targetId=String(previousDeploymentId||"").trim();
-  if(!targetId)fail("No previous Engine Host deployment is recorded for rollback",409,"ENGINE_ROLLBACK_TARGET_MISSING");
-  const releaseId=String(attemptedReleaseId||install.metadata?.appliedUpdate?.releaseId||"").trim();
-  if(!releaseId)fail("Applied Engine release is not recorded for rollback",409,"ENGINE_ROLLBACK_RELEASE_REQUIRED");
-  const channel=String(install.metadata?.appliedUpdate?.channel||install.release_channel||"stable").trim();
+async function retainedEngineFile(install:any,previousDeploymentId:string,uid:string,entry:EngineInventoryFile){
   const {token,teamId}=await customerVercelCredentials(String(install.auth_user_id));
-  let body=await callBaseInnerDeployer(install,{
-    mode:"rollback",releaseId,releaseChannel:channel,
-    expectedPreviousDeploymentId:targetId,vercelToken:token,teamId:teamId||""
-  });
-  for(let attempt=0;attempt<30&&body.waiting===true;attempt++){
-    await new Promise(resolve=>setTimeout(resolve,10000));
-    body=await callBaseInnerDeployer(install,{mode:"refresh",vercelToken:token,teamId:teamId||""});
+  const url=new URL("/v7/deployments/"+encodeURIComponent(previousDeploymentId)+"/files/"+encodeURIComponent(uid),"https://api.vercel.com");
+  if(teamId)url.searchParams.set("teamId",String(teamId));
+  const response=await fetch(url,{headers:{authorization:"Bearer "+token,accept:"application/octet-stream"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(30000)});
+  if(!response.ok)fail("Unable to retrieve retained Engine file "+entry.file,409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+  const body=Buffer.from(await response.arrayBuffer());
+  const candidates=[body];
+  // The file-content API can return binary or a base64 representation.
+  // Only accept bytes that match the previously recorded exact checksum.
+  if(body.length<=MAX_FILE_BYTES*2){
+    const raw=body.toString("utf8");
+    if(/^[A-Za-z0-9+/]*={0,2}$/.test(raw))candidates.push(Buffer.from(raw,"base64"));
+    if(response.headers.get("content-type")?.includes("json")){
+      try{const value=JSON.parse(raw);const data=typeof value==="string"?value:value?.content??value?.data;if(typeof data==="string")candidates.push(Buffer.from(data,"base64"));}catch{}
+    }
   }
-  if(body.waiting===true)fail("Base Inner Deployer rollback has not finished",504,"ENGINE_ROLLBACK_PENDING",true);
-  const host=body.host&&typeof body.host==="object"?body.host:{};
-  const deploymentId=String(host.deploymentId||"").trim();
-  if(!deploymentId)fail("Base Inner Deployer did not return the restored Engine deployment",502,"ENGINE_ROLLBACK_RESULT_MISSING",true);
-  return {deploymentId,hostUrl:String(host.hostUrl||connection.engineHostUrl||""),state:"ready"};
+  const bytes=candidates.find(value=>value.length===entry.size&&checksum(value)===entry.sha256);
+  if(!bytes)fail("Retained Engine file does not match its recorded checksum: "+entry.file,409,"ENGINE_SOURCE_CHECKSUM_MISMATCH");
+  return {...entry,data:bytes!.toString("base64")};
+}
+async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,components:string[]){
+  const lease=engineExecutionLease(install,String(release.id),components);
+  const host=await selectedEngineHostState(install,true);
+  const active=await readEngineSetting(install,"updates.active_release");
+  const prior=active?.engine;
+  const projectId=String(host?.projectId||""),previousDeploymentId=String(host?.deploymentId||"");
+  if(!projectId||!previousDeploymentId||host?.pendingDeploymentId||!prior||String(prior.deploymentId||"")!==previousDeploymentId||String(prior.releaseId||"")!==String(host.releaseId||""))fail("The Engine host and active source inventory do not match; reconcile before updating",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+  const {project,id}=await productionEngineDeployment(install,projectId);
+  if(id!==previousDeploymentId)fail("Engine production deployment changed outside OrbitFS",409,"ENGINE_PRODUCTION_CHANGED");
+  await verifyEngineDeployment(install,previousDeploymentId,projectId);
+  const hostUrl=await verifiedSelectedEngineHostUrl(install,host,projectId,String(project.name||""),previousDeploymentId);
+  if(!hostUrl)fail("Registered Engine domain is not verified against the existing project",409,"ENGINE_DOMAIN_UNVERIFIED");
+  const policy=engine.executionPolicy||{};
+  if(policy.artifact!=="complete-engine-snapshot"||policy.fileClassification!=="component"||policy.componentFiles!=="apply-only-when-authorized")fail("Engine package does not provide a complete classified snapshot",422,"ENGINE_PACKAGE_POLICY_INVALID");
+  const incoming=validateFiles(engine.files,"Engine update payload").map(row=>({...row,component:String(row.component||"")}));
+  const plan=composeEngineSnapshot(prior.fileInventory,incoming,components);
+  const tree=await vercelApi(String(install.auth_user_id),"/v6/deployments/"+encodeURIComponent(previousDeploymentId)+"/files");
+  const source=flattenEngineFileTree(Array.isArray(tree)?tree:tree?.files);
+  if(source.size!==prior.fileInventory.length||prior.fileInventory.some((row:any)=>!source.has(String(row.file))))fail("Vercel source inventory differs from the registered Engine snapshot",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+  const nextByPath=new Map(incoming.map(row=>[row.file,row]));
+  const files:Array<{file:string;data:string;sha256:string;size:number;component:string}>=[];
+  let cursor=0;
+  await Promise.all(Array.from({length:Math.min(6,plan.length)},async()=>{
+    while(true){
+      const index=cursor++;if(index>=plan.length)return;
+      const row=plan[index],same=nextByPath.get(row.file);
+      const bytes=row.origin==="package"||(same?.sha256===row.sha256&&same.size===row.size)?same:await retainedEngineFile(install,previousDeploymentId,source.get(row.file)!,row);
+      if(!bytes||typeof bytes.data!=="string")fail("Engine source bytes are unavailable",409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
+      files[index]={file:row.file,data:bytes!.data!,sha256:row.sha256,size:row.size,component:row.component};
+    }
+  }));
+  const componentVersions={...(prior.componentVersions||{})};
+  for(const component of components){
+    const version=String(engine.componentVersions?.[component]||"").trim();
+    if(!version)fail("Approved Engine component version is missing: "+component,422,"ENGINE_COMPONENT_VERSION_REQUIRED");
+    componentVersions[component]=version;
+  }
+  const priorHost={releaseId:host.releaseId,releaseVersion:host.releaseVersion,releaseChannel:host.releaseChannel,releaseSha256:host.releaseSha256,releaseSourceCommit:host.releaseSourceCommit,releaseFileCount:host.releaseFileCount,distribution:host.distribution,updaterConnected:host.updaterConnected,updaterProvider:host.updaterProvider,updaterProtocol:host.updaterProtocol,deploymentId:previousDeploymentId,deploymentUrl:host.deploymentUrl};
+  const previousEngine={version:prior.version,releaseId:prior.releaseId,sha256:prior.sha256,sourceCommit:prior.sourceCommit,components:prior.components,componentVersions:prior.componentVersions,fileInventory:prior.fileInventory,deploymentId:previousDeploymentId,activatedAt:prior.activatedAt};
+  const checkpoint={format:"orbitfs-billing-engine-checkpoint-v1",operationId:lease.operationId,installationId:String(install.installation_id),projectId,previousDeploymentId,releaseId:String(release.id),components,previousEngine,previousHost:priorHost,candidateDeploymentId:null,phase:"prepared",createdAt:new Date().toISOString()};
+  await writeEngineCheckpoint(install,lease.operationId,checkpoint);
+  return {host,hostUrl,projectId,projectName:String(project.name),previousDeploymentId,files,componentVersions,checkpoint};
+}
+async function signedEngineHealth(install:any,url:string,projectId:string){
+  const origin=normalizedHttpsOrigin(url);
+  if(!origin)fail("Engine validation URL is invalid",409,"ENGINE_HEALTH_UNVERIFIED");
+  const secret=await customerInstallationDbSecret(String(install.id)),timestamp=String(Date.now());
+  const signature=createHmac("sha256",secret).update(timestamp+".").digest("hex");
+  const response=await fetch(origin+"/api/host/link",{method:"GET",headers:{"x-orbitfs-engine-secret":secret,"x-orbitfs-timestamp":timestamp,"x-orbitfs-signature":signature},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20000)});
+  const body=await response.json().catch(()=>null);
+  if(!response.ok||body?.ok!==true||String(body.state?.installationId||"")!==String(install.installation_id)||String(body.state?.projectId||"")!==projectId)fail("Engine runtime did not confirm its registered installation and project",502,"ENGINE_HEALTH_UNVERIFIED");
+}
+async function verifyPromotedEngine(install:any,projectId:string,deploymentId:string){
+  for(let attempt=0;attempt<20;attempt++){
+    const production=await productionEngineDeployment(install,projectId);
+    if(production.id===deploymentId)return;
+    await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+  fail("Engine production alias did not converge to the authorized deployment",503,"ENGINE_PROMOTION_UNVERIFIED");
+}
+async function commitEngineInventory(install:any,expectedDeploymentId:string,hostPatch:any,engine:any,components:string[]){
+  // Atomically update the shared state and the active-release inventory.
+  // Only the selected add-ons' release metadata changes; settings and data stay intact.
+  const stamp=new Date().toISOString(),installationId=String(install.installation_id);
+  const allowed=components.filter(component=>["mcp","apex","studio"].includes(component));
+  const addonStatements=allowed.map(component=>{
+    const runtime={engineReleaseId:String(engine.releaseId),engineVersion:String(engine.componentVersions?.[component]||""),engineDeploymentId:String(engine.deploymentId),engineHostUrl:String(hostPatch.hostUrl||"")};
+    return "update public.orbitfs_addons set runtime=coalesce(runtime,'{}'::jsonb)||"+jsonSql(runtime)+",updated_at=now() where installed=true and id="+sqlLiteral(component)+"; if not found then raise exception 'Installed Engine component changed during execution'; end if;";
+  }).join("\n");
+  const sql="do $orbitfs_engine$ begin "+
+    "update public.orbitfs_settings set value=coalesce(value,'{}'::jsonb)||"+jsonSql({...hostPatch,lastSyncAt:stamp,lastHealthAt:stamp,lastError:null,updatedAt:stamp})+",updated_at=now() where scope_type='global' and scope_id='' and key='engine_host.shared' and value->>'installationId'="+sqlLiteral(installationId)+" and value->>'deploymentId'="+sqlLiteral(expectedDeploymentId)+"; if not found then raise exception 'Engine host changed during execution'; end if; "+
+    "update public.orbitfs_settings set value=coalesce(value,'{}'::jsonb)||"+jsonSql({engineReleaseVersion:engine.version,engine})+",updated_at=now() where scope_type='global' and scope_id='' and key='updates.active_release' and value->'engine'->>'deploymentId'="+sqlLiteral(expectedDeploymentId)+"; if not found then raise exception 'Engine source inventory changed during execution'; end if; "+
+    addonStatements+" end $orbitfs_engine$;";
+  await engineSettingsQuery(install,sql);
+}
+async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBundle,engine:Package,channel:string,components:string[],prepared:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>,progress?:OperationProgress){
+  const lease=engineExecutionLease(install,String(release.id),components);
+  const {host,hostUrl,projectId,projectName,previousDeploymentId,files,componentVersions,checkpoint}=prepared;
+  const initial=await productionEngineDeployment(install,projectId);
+  if(initial.id!==previousDeploymentId)fail("Engine production changed after authorization",409,"ENGINE_PRODUCTION_CHANGED");
+  const uploaded=await uploadVercelDeploymentFiles(String(install.auth_user_id),files);
+  const metadataEnv={ORBITFS_APP_VERSION:String(release.version),ORBITFS_ENGINE_RELEASE_ID:String(release.id),ORBITFS_RELEASE_CHANNEL:channel,ORBITFS_UPDATE_CHANNEL:channel,ORBITFS_BASE_VERSION:String(install.release_version)};
+  await writeEngineCheckpoint(install,lease.operationId,{...checkpoint,phase:"submitting"});
+  const created=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify({
+    name:projectName,project:projectId,target:"production",autoAssignCustomDomains:false,files:uploaded,
+    env:metadataEnv,build:{env:metadataEnv},
+    projectSettings:{framework:"sveltekit",buildCommand:"npm run build",installCommand:"npm ci",nodeVersion:"22.x"},
+    meta:{orbitfsDistribution:"orbitfs-store-package-v1",orbitfsInstallationId:String(install.installation_id),orbitfsReleaseVersion:String(release.version),orbitfsReleaseId:String(release.id),orbitfsEngineDeployerProtocol:String(host.updaterProtocol||1),installationRoute:"billing_store",orbitfsExecutor:"orbitfs-updater-v2",orbitfsOperationId:lease.operationId}
+  })});
+  const deploymentId=String(created?.id||created?.uid||"");
+  if(!deploymentId)fail("Vercel did not confirm the Engine candidate; reconcile before retrying",503,"ENGINE_DEPLOYMENT_RECONCILIATION_REQUIRED");
+  const staged={...checkpoint,candidateDeploymentId:deploymentId,phase:"building"};
+  await writeEngineCheckpoint(install,lease.operationId,staged);
+  await progress?.("deploying",{engineProjectId:projectId,engineDeploymentId:deploymentId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
+  await waitForReady(String(install.auth_user_id),deploymentId);
+  const ready=await verifyEngineDeployment(install,deploymentId,projectId);
+  if(String(ready.target||"")!=="production"||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Engine candidate did not pass production build validation",409,"ENGINE_STAGING_UNVERIFIED");
+  if((await productionEngineDeployment(install,projectId)).id!==previousDeploymentId)fail("The Engine candidate changed production before explicit promotion",409,"ENGINE_STAGING_UNVERIFIED");
+  const deploymentUrl=normalizedHttpsOrigin("https://"+String(ready.url||"").replace(/^https?:\/\//,""));
+  if(!deploymentUrl||!new URL(deploymentUrl).hostname.endsWith(".vercel.app"))fail("Engine staged deployment URL is invalid",409,"ENGINE_STAGING_UNVERIFIED");
+  await signedEngineHealth(install,deploymentUrl!,projectId);
+  await requireSystem("update");
+  await writeEngineCheckpoint(install,lease.operationId,{...staged,phase:"promoting"});
+  await progress?.("promoting",{engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
+  // This is part of the customer's explicit authorized Update operation,
+  // not an automatic build/commit deployment.
+  await vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})});
+  await verifyPromotedEngine(install,projectId,deploymentId);
+  await rebindSelectedEngineVercelAlias(install,host,deploymentId,projectId);
+  await signedEngineHealth(install,hostUrl!,projectId);
+  const version=String(release.version),sourceCommit=String(bundle.sourceCommit||expectedSource(release)||""),sha256=String(release.checksum||release.sha256||"");
+  const nextEngine={version,releaseId:String(release.id),sha256,sourceCommit,components:[...new Set([...(checkpoint.previousEngine.components||[]),...components])],componentVersions,fileInventory:files.map(({file,component,sha256,size})=>({file,component,sha256,size})),deploymentId,activatedAt:new Date().toISOString()};
+  await commitEngineInventory(install,previousDeploymentId,{state:"ready",hostUrl,deploymentId,deploymentUrl,releaseVersion:version,releaseId:String(release.id),releaseChannel:channel,releaseSha256:sha256,releaseSourceCommit:sourceCommit,releaseFileCount:files.length,distribution:"orbitfs-store-package-v1",updaterConnected:true,pendingDeploymentId:null,pendingDeploymentUrl:null,pendingReleaseId:null,pendingReleaseVersion:null,pendingReleaseInventory:null,pendingReleaseComponents:[],pendingReleaseComponentVersions:{}},nextEngine,components);
+  await writeEngineCheckpoint(install,lease.operationId,{...staged,phase:"committed"});
+  return {deploymentId,deploymentUrl,hostUrl,state:"ready",previousDeploymentId,componentVersions,checkpointId:lease.operationId,updatePlan:{executor:"orbitfs-updater-v2",components,projectId}};
+}
+async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
+  const targetId=String(previousDeploymentId||"").trim();
+  const releaseId=String(attemptedReleaseId||install.metadata?.appliedUpdate?.releaseId||"").trim();
+  const lease=engineExecutionLease(install,releaseId);
+  if(!targetId)fail("No previous Engine deployment was recorded",409,"ENGINE_ROLLBACK_TARGET_MISSING");
+  const checkpointId=String(attemptedReleaseId?lease.operationId:install.metadata?.appliedUpdate?.engineCheckpointId||"");
+  if(!checkpointId)fail("The applied update has no direct Engine recovery checkpoint; reconcile the legacy installation first",409,"ENGINE_ROLLBACK_CHECKPOINT_MISSING");
+  const checkpoint=await readEngineSetting(install,checkpointKey(checkpointId));
+  if(checkpoint?.format!=="orbitfs-billing-engine-checkpoint-v1"||checkpoint.installationId!==String(install.installation_id)||checkpoint.releaseId!==releaseId||checkpoint.previousDeploymentId!==targetId||!checkpoint.previousEngine||!checkpoint.previousHost)fail("Engine rollback does not match the recorded installation and release checkpoint",409,"ENGINE_ROLLBACK_CHECKPOINT_MISMATCH");
+  const host=await selectedEngineHostState(install,true),projectId=String(host?.projectId||"");
+  if(projectId!==checkpoint.projectId)fail("Engine rollback project differs from its checkpoint",409,"ENGINE_PROJECT_MISMATCH");
+  const currentId=String(host?.deploymentId||"");
+  const production=await productionEngineDeployment(install,projectId);
+  if(production.id!==currentId||currentId!==String(checkpoint.candidateDeploymentId||""))fail("Current Engine production does not match the recorded update; reconcile before rolling back",409,"ENGINE_ROLLBACK_TARGET_MISMATCH");
+  const target=await verifyEngineDeployment(install,targetId,projectId);
+  const hostUrl=await verifiedSelectedEngineHostUrl(install,host,projectId,String(production.project.name||""),currentId);
+  if(!hostUrl)fail("Registered Engine domain could not be verified",409,"ENGINE_DOMAIN_UNVERIFIED");
+  await requireSystem("rollback");
+  await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
+  await verifyPromotedEngine(install,projectId,targetId);
+  await rebindSelectedEngineVercelAlias(install,host,targetId,projectId);
+  await signedEngineHealth(install,hostUrl!,projectId);
+  const restored={...checkpoint.previousEngine,deploymentId:targetId};
+  await commitEngineInventory(install,currentId,{...checkpoint.previousHost,hostUrl,deploymentId:targetId,deploymentUrl:normalizedHttpsOrigin("https://"+String(target.url||"").replace(/^https?:\/\//,"")),state:"ready"},restored,checkpoint.components||[]);
+  await writeEngineCheckpoint(install,checkpointId,{...checkpoint,phase:"rolled_back",rolledBackAt:new Date().toISOString(),rollbackOperationId:lease.operationId});
+  return {deploymentId:targetId,hostUrl,state:"ready",componentVersions:restored.componentVersions||{},restoredVersion:restored.version};
 }
 
 async function previousDeployment(install:any):Promise<{vercel_deployment_id:string;deployment_url:string|null;release_version:string;release_id:string;created_at:string}>{const {data,error}=await licenseDb().from("orbitfs_installation_releases").select("vercel_deployment_id,deployment_url,release_version,release_id,created_at,action").eq("installation_id",install.id).eq("status","ready").neq("action","update").not("vercel_deployment_id","is",null).order("created_at",{ascending:false}).limit(5);if(error)throw error;const previous=(data||[]).find((r:any)=>String(r.release_id||"")!==String(install.release_id||""));if(!previous)throw Object.assign(new Error("No previous successful Base deployment is available for rollback"),{status:409});if(!previous.vercel_deployment_id||!previous.release_id||!previous.release_version)throw Object.assign(new Error("Previous Base deployment record is incomplete and cannot be rolled back"),{status:409});return {vercel_deployment_id:String(previous.vercel_deployment_id),deployment_url:previous.deployment_url?String(previous.deployment_url):null,release_version:String(previous.release_version),release_id:String(previous.release_id),created_at:String(previous.created_at||"")}}
@@ -1443,7 +1572,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     if(engine)validateFiles((engine as Package).files,"Engine update payload");
 
     let verifiedEngineConnection:any=null;
+    let preparedEngine:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>|null=null;
     if(appliesEngine){
+      preparedEngine=await prepareDirectEngineUpdate(install,release,engine!,engineComponents);
       verifiedEngineConnection=await updaterConnection(install);
       await event(install,"update.engine.preflight","ok","Inner Deployer provenance and Shared Engine Host connection verified before addon database changes",{
         releaseId:release.id,
@@ -1472,6 +1603,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     let engineResult:any=null;
     let engineAttempted=false;
     let databaseResult:any=null;
+    let locallyCommitted=false;
     try{
       await progress?.("migrating",{releaseId:String(release.id),components});
       if(releaseHasDatabasePackageContract(release)){
@@ -1495,9 +1627,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       }
 
       if(appliesEngine&&engine){
-        await event(install,"update.engine.started","info","Updater is applying the Shared Engine Host/addon payload after verified Inner Deployer preflight",{releaseId:release.id,releaseVersion:release.version,components:engineComponents,engineProjectId:verifiedEngineConnection?.engineProjectId||null,engineHostUrl:verifiedEngineConnection?.engineHostUrl||null});
+        await event(install,"update.engine.started","info","System Updater is applying the authorized Engine/add-on snapshot directly in the registered customer project",{releaseId:release.id,releaseVersion:release.version,components:engineComponents,engineProjectId:verifiedEngineConnection?.engineProjectId||null,engineHostUrl:verifiedEngineConnection?.engineHostUrl||null});
         engineAttempted=true;
-        engineResult=await applyEngineUpdatePayload(install,release,bundle,engine,requestedChannel,engineComponents);
+        engineResult=await applyEngineUpdatePayload(install,release,bundle,engine,requestedChannel,engineComponents,preparedEngine!,progress);
         await event(install,"update.engine.completed","ok","Shared Engine Host/addon update completed",{releaseId:release.id,releaseVersion:release.version,engineDeploymentId:engineResult?.deploymentId||null});
       }
 
@@ -1513,7 +1645,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
         components,releaseComponents:bundleComponents,skippedComponents,componentVersions,
         componentPlan:deploymentAuthorization?.componentPlan||null,appliedAt,
         basePatchDeploymentId:basePatchResult?.deploymentId||null,basePreviousDeploymentId:basePatchResult?.previousDeploymentId||null,
-        engineDeploymentId:engineResult?.deploymentId||null,enginePreviousDeploymentId:engineResult?.previousDeploymentId||null,databaseMigrations:databaseResult,
+        engineDeploymentId:engineResult?.deploymentId||null,enginePreviousDeploymentId:engineResult?.previousDeploymentId||null,engineCheckpointId:engineResult?.checkpointId||null,databaseMigrations:databaseResult,
         executor:"orbitfs-updater-v2"
       };
       const patch:any={
@@ -1555,6 +1687,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       const historyDeploymentUrl=basePatchResult?.deploymentUrl||engineResult?.hostUrl||null;
       const history=await licenseDb().from("orbitfs_installation_releases").insert({installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:bundle.sourceCommit||expectedSource(release)||null,vercel_deployment_id:historyDeploymentId,deployment_url:historyDeploymentUrl,action:"update",release_type:"update",components,status:"ready",ready_at:appliedAt});
       if(history.error)throw history.error;
+      locallyCommitted=true;
       const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
       const customer=customerResult.data||null;
       await masterExecuteDeployment({action:"update",phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,baseVersion:String(install.release_version||""),productVersion:String(install.release_version||""),previousVersion:install.release_version||null,deploymentId:historyDeploymentId,deploymentUrl:historyDeploymentUrl,projectId:install.vercel_project_id,projectName:install.vercel_project_name,componentState,components:componentState,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
@@ -1562,13 +1695,15 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       return data;
     }catch(updateError){
       const recovery:any={databaseMigrations:"forward-only",base:null,engine:null};
+      if(locallyCommitted)throw Object.assign(updateError instanceof Error?updateError:new Error(errorMessage(updateError,"Update receipt failed")),{updateRecovery:{reconciliationRequired:true,reason:"provider and local state committed; retry the authoritative receipt rather than reverting"}});
       if(basePatchAttempted&&basePatchResult?.previousDeploymentId&&install.vercel_project_id){
         try{
           await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/rollback/${encodeURIComponent(String(basePatchResult.previousDeploymentId))}`,{method:"POST",body:JSON.stringify({})});
           recovery.base={ok:true,restoredDeploymentId:basePatchResult.previousDeploymentId};
         }catch(recoveryError){recovery.base={ok:false,error:errorMessage(recoveryError,"Base patch recovery failed")}}
       }
-      if(engineAttempted){
+      if(engineAttempted&&!engineResult)recovery.engine={ok:false,reconciliationRequired:true,reason:"Engine candidate may still be building or promotion may have completed; retain its checkpoint"};
+      if(engineAttempted&&engineResult){
         try{
           const previousEngineDeploymentId=String(engineResult?.previousDeploymentId||install.metadata?.updaterConnection?.engineDeploymentId||"").trim()||null;
           const rolledBack=await rollbackEngineUpdatePayload(install,previousEngineDeploymentId,String(release.id));
