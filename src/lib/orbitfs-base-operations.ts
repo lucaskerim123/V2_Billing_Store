@@ -1,12 +1,12 @@
 import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
-import {vercelApi} from "@/lib/orbitfs-deployment";
+import {vercelApi,initializeSupabaseDatabase} from "@/lib/orbitfs-deployment";
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
 import {runCustomerDeployer,rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
 import type {DeployAction} from "@/lib/orbitfs-deployment";
 
-export type BaseLifecycleAction=DeployAction|"update_rollback";
+export type BaseLifecycleAction=DeployAction|"update_rollback"|"initialize";
 
 const ACTIVE_STATES=["requested","authorising","validated","deploying","migrating","verifying","promoting"] as const;
 const STALE_AFTER_MS=30*60*1000;
@@ -136,7 +136,7 @@ export async function runBaseLifecycleOperation(input:{
   try{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
     const freshInstall=await currentInstallation(String(install.id));
-    const installation=await withExecutionLease(lease,()=>action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
+    const installation=await withExecutionLease(lease,()=>action==="initialize"?initializeSupabaseDatabase(freshInstall,input.releaseId):action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
       const progressPatch:any={state,detail:{...(operation?.detail||{}),...detail}};
       if(detail && typeof detail==="object"){
         if("deploymentId" in detail)progressPatch.vercel_deployment_id=(detail as any).deploymentId||null;
@@ -147,7 +147,9 @@ export async function runBaseLifecycleOperation(input:{
       operation=await patchOperation(String(operation.id),progressPatch);
     }));
     if(!lease.acquired||!lease.authorized)throw operationError("OPERATION_AUTHORITY_UNVERIFIED","The execution did not establish authoritative ownership.",503,false,String(operation.id));
-    if(!lease.notApplicable){
+    if(action==="initialize"){
+      if(!lease.databaseVerified||!lease.initialization||!installation?.database_initialized_at||String(installation.supabase_project_ref)!==lease.initialization.databaseProjectRef||String(installation.release_id)!==lease.releaseId)throw operationError("DATABASE_INITIALIZATION_RECEIPT_REQUIRED","Verified database initialization receipt is missing.",409,false,String(operation.id));
+    }else if(!lease.notApplicable){
       const targets:Array<{projectId:string;deploymentId:string}>=[];
       const addTarget=(projectId:unknown,deploymentId:unknown)=>{
         if(!projectId||!deploymentId)throw operationError("PROVIDER_RECEIPT_REQUIRED","The provider deployment identity is missing. Reconciliation is required.",409,false,String(operation.id));
@@ -164,7 +166,7 @@ export async function runBaseLifecycleOperation(input:{
         if(String(provider?.projectId||"")!==target.projectId||String(provider?.readyState||provider?.state||"").toUpperCase()!=="READY")throw operationError("PROVIDER_RECONCILIATION_REQUIRED","Provider deployment is not confirmed ready in the registered project.",409,false,String(operation.id));
       }
     }
-    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:lease.notApplicable?"not_applicable":"READY",deploymentId:String(installation?.vercel_deployment_id||"")});
+    await finishExecutionLease(lease,"completed",action==="initialize"?{providerSettled:true,providerState:"database_verified",...lease.initialization}:{providerSettled:true,providerState:lease.notApplicable?"not_applicable":"READY",deploymentId:String(installation?.vercel_deployment_id||"")});
     operation=await patchOperation(String(operation.id),{
       state:"completed",
       completed_at:new Date().toISOString(),
