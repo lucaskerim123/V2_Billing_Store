@@ -18,6 +18,6 @@ test("reject unsafe paths, missing inventory, duplicate paths and component reas
  const shared=file("package.json","shared","a"),mcp=file("src/mcp/a.ts","mcp","b");
  assert.throws(()=>composeEngineSnapshot([], [shared,mcp],["mcp"]),/inventory/);
  assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,file("../x","mcp","a")],["mcp"]),/path/);
- assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,mcp,mcp],["mcp"]),/duplicate/);
+ assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,mcp,mcp],["mcp"]),/duplicate/i);
  assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,file(mcp.file,"apex","a")],["apex"]),/classification/);
 });
