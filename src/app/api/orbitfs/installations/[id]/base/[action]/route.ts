@@ -37,7 +37,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string;actio
       releaseId=String(install.release_id);version=String(install.release_version);
     }
 
-    if(action==="base_update"&&!releaseId)throw Object.assign(new Error("Base update requires an explicit published release ID."),{status:400,code:"BASE_UPDATE_RELEASE_REQUIRED"});
+    if(action==="base_update")throw Object.assign(new Error("Use the System Updater for existing Base installations."),{status:409,code:"SYSTEM_UPDATER_REQUIRED"});
     if(action==="deploy"&&!releaseId)throw Object.assign(new Error("Base install requires an explicit published release ID."),{status:400,code:"BASE_INSTALL_RELEASE_REQUIRED"});
     if(action==="redeploy"){
       // Redeploy means "deploy the current published Base for this channel".
