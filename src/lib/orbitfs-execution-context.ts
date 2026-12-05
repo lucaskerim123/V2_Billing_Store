@@ -12,6 +12,8 @@ export type ExecutionLease={
  reported:boolean;
  notApplicable:boolean;
  executionComponents?:string[];
+ initialization?:{databaseProjectRef:string;databaseSchemaSha256:string};
+ databaseVerified?:boolean;
  persistClaim?:(identity:{operationId:string;installationId:string;licenseId:string;releaseId:string;kind:string})=>Promise<void>;
 };
 const context=new AsyncLocalStorage<ExecutionLease>();
