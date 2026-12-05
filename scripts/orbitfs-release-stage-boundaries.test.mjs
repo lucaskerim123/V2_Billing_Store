@@ -71,7 +71,8 @@ test("stale or uncertain executions retain ownership; successful finish requires
 
 test("standalone Engine updater stages customer builds and preserves rollback checkpoints without delegating to Base",()=>{
  const source=read("src/lib/orbitfs-customer-deployer.ts");
- assert.doesNotMatch(source,/callBaseInnerDeployer|\/api\/store\/update-engine/);
+ assert.doesNotMatch(source,/callBaseInnerDeployer|fetch\s*\([^\n]*\/api\/store\/update-engine/);
+ assert.match(source,/"src\/routes\/api\/store\/update-engine\/\+server\.ts"/); // Required compatibility tombstone in Base artifacts.
  const apply=source.slice(source.indexOf("async function applyEngineUpdatePayload"),source.indexOf("async function rollbackEngineUpdatePayload"));
  assert.match(apply,/autoAssignCustomDomains:false/);
  assert.ok(apply.indexOf('phase:"submitting"')<apply.indexOf('"/v13/deployments"'));
