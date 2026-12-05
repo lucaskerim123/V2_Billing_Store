@@ -167,9 +167,9 @@ export async function claimExecutionLease(input:any){
 export async function heartbeatExecutionLease(lease:ExecutionLease){
   if(lease.acquired)await operationRequest(lease,"heartbeat");
 }
-export async function finishExecutionLease(lease:ExecutionLease,outcome:"completed"|"failed",result:{providerSettled:true;providerState:string;deploymentId?:string}){
+export async function finishExecutionLease(lease:ExecutionLease,outcome:"completed"|"failed",result:{providerSettled:true;providerState:string;deploymentId?:string;databaseProjectRef?:string;databaseSchemaSha256?:string}){
   if(!lease.acquired)return;
-  if(outcome==="completed"&&!lease.reported&&!lease.notApplicable)throw Object.assign(new Error("The authoritative completion receipt is missing."),{status:409,code:"TERMINAL_RECEIPT_REQUIRED"});
+  if(outcome==="completed"&&!lease.reported&&!lease.notApplicable&&!(lease.databaseVerified&&lease.initialization&&result.providerState==="database_verified"&&result.databaseProjectRef===lease.initialization.databaseProjectRef&&result.databaseSchemaSha256===lease.initialization.databaseSchemaSha256))throw Object.assign(new Error("The authoritative completion receipt is missing."),{status:409,code:"TERMINAL_RECEIPT_REQUIRED"});
   const operation=await operationRequest(lease,"finish",{outcome,result});
   if(!operation?.finished_at||operation?.outcome!==outcome)throw Object.assign(new Error("License Manager did not confirm terminal execution ownership."),{status:503,code:"OPERATION_FINISH_UNVERIFIED"});
   lease.acquired=false;
@@ -182,6 +182,11 @@ export async function masterExecuteDeployment(input:any):Promise<MasterDeploymen
   if(lease){
     if(phase==="authorize"){
       if(result.ok!==true||result.authorized!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not authorize this exact release."),{status:403,code:"DEPLOYMENT_NOT_AUTHORIZED"});
+      if(input.initializationOnly===true){
+        const plan=result.componentPlan as any;
+        if(plan?.initializationOnly!==true||plan.databaseProjectRef!==input.databaseProjectRef||!/^[a-f0-9]{64}$/.test(String(plan.databaseSchemaSha256||"")))throw Object.assign(new Error("Database initialization authorization identity was not confirmed."),{status:503,code:"DATABASE_INITIALIZATION_AUTHORITY_REQUIRED"});
+        lease.initialization={databaseProjectRef:plan.databaseProjectRef,databaseSchemaSha256:plan.databaseSchemaSha256};
+      }
       lease.authorized=true;lease.notApplicable=result.notApplicable===true;lease.executionComponents=result.componentPlan?.executionComponents||[];
     }else{
       if(result.ok!==true||result.recorded!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not record this exact deployment result."),{status:503,code:"DEPLOYMENT_RECEIPT_UNVERIFIED"});
