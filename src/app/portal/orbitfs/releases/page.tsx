@@ -1,2 +1,2 @@
-import OrbitFSUpdateReleaseSystem from "./UpdateReleaseClient";
-export default function UpdateReleaseHomePage(){return <OrbitFSUpdateReleaseSystem/>;}
+/** UpdateReleaseLayout owns the single persistent System Updater instance. */
+export default function UpdateReleaseHomePage(){return null;}
