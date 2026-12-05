@@ -68,3 +68,15 @@ test("stale or uncertain executions retain ownership; successful finish requires
  assert.match(ledger,/settled\?\{state:"failed"/);
  assert.match(ledger,/providerReconciliationRequired:!settled/);
 });
+
+test("standalone Engine updater stages customer builds and preserves rollback checkpoints without delegating to Base",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ assert.doesNotMatch(source,/callBaseInnerDeployer|\/api\/store\/update-engine/);
+ const apply=source.slice(source.indexOf("async function applyEngineUpdatePayload"),source.indexOf("async function rollbackEngineUpdatePayload"));
+ assert.match(apply,/autoAssignCustomDomains:false/);
+ assert.ok(apply.indexOf('phase:"submitting"')<apply.indexOf('"/v13/deployments"'));
+ assert.ok(apply.indexOf("await signedEngineHealth")<apply.indexOf('"/promote/"'));
+ assert.match(source,/timestamp=String\(Math.floor\(Date.now\(\)\/1000\)\)/);
+ assert.match(source,/ENGINE_ROLLBACK_CHECKPOINT_MISMATCH/);
+ assert.match(source,/locallyCommitted=true;\s*const historyDeploymentId/);
+});
