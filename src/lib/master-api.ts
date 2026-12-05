@@ -1,3 +1,4 @@
+import {currentExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {notifyRecordedDeployment} from "@/lib/authoritative-deployment-notices";
 import {getMasterApiUrl} from "@/lib/license-master-config";
 import {errorMessage} from "@/lib/error-message";
@@ -135,8 +136,50 @@ export type MasterDeploymentResult={
   release?:{id?:string;version?:string;releaseType?:string;product?:string;artifactSha256?:string;sourceRepo?:string;sourceRef?:string};
   execution?:string;
 };
+function operationKind(input:any){
+  return input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
+}
+async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish",extra:Record<string,unknown>={}){
+  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,...extra})},"deployer");
+  if(result?.ok!==true||String(result?.operation?.operation_id||"")!==lease.operationId||String(result?.operation?.installation_id||"")!==lease.installationId||String(result?.operation?.license_id||"")!==lease.licenseId)throw Object.assign(new Error("License Manager did not confirm exact operation ownership."),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
+  return result.operation;
+}
+export async function claimExecutionLease(input:any){
+  const lease=currentExecutionLease();
+  if(!lease)throw Object.assign(new Error("Deployment execution requires a tracked Billing operation."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
+  const installationId=String(input.installationId||""),licenseId=String(input.licenseId||""),releaseId=String(input.releaseId||""),kind=operationKind(input);
+  if(!licenseId||!releaseId||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  if(!lease.acquired){
+    lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;lease.acquisitionAttempted=true;
+    await operationRequest(lease,"acquire");
+    lease.acquired=true;
+  }
+  return lease;
+}
+export async function heartbeatExecutionLease(lease:ExecutionLease){
+  if(lease.acquired)await operationRequest(lease,"heartbeat");
+}
+export async function finishExecutionLease(lease:ExecutionLease,outcome:"completed"|"failed",result:{providerSettled:true;providerState:string;deploymentId?:string}){
+  if(!lease.acquired)return;
+  if(outcome==="completed"&&!lease.reported&&!lease.notApplicable)throw Object.assign(new Error("The authoritative completion receipt is missing."),{status:409,code:"TERMINAL_RECEIPT_REQUIRED"});
+  const operation=await operationRequest(lease,"finish",{outcome,result});
+  if(!operation?.finished_at||operation?.outcome!==outcome)throw Object.assign(new Error("License Manager did not confirm terminal execution ownership."),{status:503,code:"OPERATION_FINISH_UNVERIFIED"});
+  lease.acquired=false;
+}
 export async function masterExecuteDeployment(input:any):Promise<MasterDeploymentResult>{
-  const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...input,phase:input.phase||"authorize"})},"deployer") as MasterDeploymentResult;
+  const phase=String(input.phase||"authorize"),lease=currentExecutionLease();
+  if(lease&&phase==="authorize")await claimExecutionLease(input);
+  if(lease&&(!lease.acquired||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")||lease.releaseId!==String(input.releaseId||"")||lease.kind!==operationKind(input)))throw Object.assign(new Error("Deployment request does not match the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...input,phase,...(lease?{operationId:lease.operationId}:{})})},"deployer") as MasterDeploymentResult;
+  if(lease){
+    if(phase==="authorize"){
+      if(result.ok!==true||result.authorized!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not authorize this exact release."),{status:403,code:"DEPLOYMENT_NOT_AUTHORIZED"});
+      lease.authorized=true;lease.notApplicable=result.notApplicable===true;
+    }else{
+      if(result.ok!==true||result.recorded!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not record this exact deployment result."),{status:503,code:"DEPLOYMENT_RECEIPT_UNVERIFIED"});
+      if(phase==="completed")lease.reported=true;
+    }
+  }
   // Communication is non-authoritative and cannot affect deployment execution/results.
   if(["completed","failed"].includes(String(input.phase||""))&&result.ok!==false&&result.recorded===true){
     try{await notifyRecordedDeployment(input)}
