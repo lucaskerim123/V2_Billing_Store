@@ -104,8 +104,8 @@ const orbitfsGroup:NavGroup={
   shortLabel:"OrbitFS",
   match:path=>path.startsWith("/admin/orbitfs/release-control")||path.startsWith("/admin/orbitfs/update-release-deployer")||path.startsWith("/admin/orbitfs/releases")||path.startsWith("/admin/releases")||path.startsWith("/admin/orbitfs/release-channels")||path.startsWith("/admin/orbitfs/base-deployment")||path.startsWith("/admin/orbitfs/base-deploy"),
   items:[
-    {label:"Orbit Deployer",href:"/admin/orbitfs/base-deployment",permission:"licenses.manage"},
-    {label:"Orbit Updater",href:"/admin/orbitfs/release-control",permission:"licenses.manage"},
+    {label:"Base Deployment",href:"/admin/orbitfs/base-deployment",permission:"licenses.manage"},
+    {label:"System Updates",href:"/admin/orbitfs/update-release-deployer",permission:"licenses.manage"},
     {label:"Release Channel Management",href:"/admin/orbitfs/release-channels",permission:"licenses.manage"}
   ]
 };
