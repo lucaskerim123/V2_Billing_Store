@@ -182,7 +182,7 @@ export async function masterExecuteDeployment(input:any):Promise<MasterDeploymen
   if(lease){
     if(phase==="authorize"){
       if(result.ok!==true||result.authorized!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not authorize this exact release."),{status:403,code:"DEPLOYMENT_NOT_AUTHORIZED"});
-      lease.authorized=true;lease.notApplicable=result.notApplicable===true;
+      lease.authorized=true;lease.notApplicable=result.notApplicable===true;lease.executionComponents=result.componentPlan?.executionComponents||[];
     }else{
       if(result.ok!==true||result.recorded!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not record this exact deployment result."),{status:503,code:"DEPLOYMENT_RECEIPT_UNVERIFIED"});
       if(phase==="completed")lease.reported=true;
