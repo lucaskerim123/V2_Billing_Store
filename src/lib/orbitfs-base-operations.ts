@@ -1,3 +1,6 @@
+import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
+import {heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
+import {vercelApi} from "@/lib/orbitfs-deployment";
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
 import {runCustomerDeployer,rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
@@ -34,11 +37,9 @@ async function currentInstallation(id:string){
 export async function expireStaleBaseOperations(installationId:string){
   const cutoff=new Date(Date.now()-STALE_AFTER_MS).toISOString();
   await licenseDb().from("orbitfs_deployment_operations").update({
-    state:"failed",
-    error_code:"OPERATION_LEASE_EXPIRED",
-    error_detail:"The previous Base lifecycle operation stopped reporting progress and its execution lease expired.",
-    updated_at:new Date().toISOString(),
-    completed_at:new Date().toISOString()
+    error_code:"OPERATION_RECONCILIATION_REQUIRED",
+    error_detail:"The previous operation stopped reporting progress. Confirm provider state before releasing execution ownership.",
+    updated_at:new Date().toISOString()
   }).eq("installation_id",installationId).in("state",[...ACTIVE_STATES]).lt("heartbeat_at",cutoff);
 }
 async function operationByKey(installationId:string,key:string){
@@ -123,11 +124,19 @@ export async function runBaseLifecycleOperation(input:{
     throw created.error;
   }
   operation=created.data;
-
+  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false};
+  let heartbeatInFlight=false;
+  const heartbeat=setInterval(async()=>{
+    if(heartbeatInFlight)return;
+    heartbeatInFlight=true;
+    try{await heartbeatExecutionLease(lease);await patchOperation(String(operation.id),{});}
+    catch(error){console.error("[orbitfs/operation] Heartbeat unavailable; execution ownership retained",String((error as any)?.code||"HEARTBEAT_FAILED"));}
+    finally{heartbeatInFlight=false;}
+  },15000);
   try{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
     const freshInstall=await currentInstallation(String(install.id));
-    const installation=action==="update_rollback"?await rollbackCustomerUpdate(freshInstall,String(input.reason||"")):await runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
+    const installation=await withExecutionLease(lease,()=>action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
       const progressPatch:any={state,detail:{...(operation?.detail||{}),...detail}};
       if(detail && typeof detail==="object"){
         if("deploymentId" in detail)progressPatch.vercel_deployment_id=(detail as any).deploymentId||null;
@@ -136,7 +145,26 @@ export async function runBaseLifecycleOperation(input:{
         if("migrationHeadAfter" in detail)progressPatch.migration_head_after=(detail as any).migrationHeadAfter||null;
       }
       operation=await patchOperation(String(operation.id),progressPatch);
-    });
+    }));
+    if(!lease.acquired||!lease.authorized)throw operationError("OPERATION_AUTHORITY_UNVERIFIED","The execution did not establish authoritative ownership.",503,false,String(operation.id));
+    if(!lease.notApplicable){
+      const targets:Array<{projectId:string;deploymentId:string}>=[];
+      const addTarget=(projectId:unknown,deploymentId:unknown)=>{
+        if(!projectId||!deploymentId)throw operationError("PROVIDER_RECEIPT_REQUIRED","The provider deployment identity is missing. Reconciliation is required.",409,false,String(operation.id));
+        targets.push({projectId:String(projectId),deploymentId:String(deploymentId)});
+      };
+      if(action==="update"||action==="update_rollback"){
+        const update=action==="update"?installation?.metadata?.appliedUpdate:installation?.metadata?.rolledBackUpdate;
+        if(!Array.isArray(update?.components)||!update.components.length)throw operationError("PROVIDER_RECEIPT_REQUIRED","Update component receipt is missing.",409,false,String(operation.id));
+        if(update.components.includes("base"))addTarget(installation?.vercel_project_id,action==="update"?update.basePatchDeploymentId:update.restoredBaseDeploymentId);
+        if(update.components.some((component:string)=>component!=="base"))addTarget(installation?.metadata?.updaterConnection?.engineProjectId,action==="update"?update.engineDeploymentId:update.restoredEngineDeploymentId);
+      }else addTarget(installation?.vercel_project_id,installation?.vercel_deployment_id);
+      for(const target of targets){
+        const provider=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(target.deploymentId));
+        if(String(provider?.projectId||"")!==target.projectId||String(provider?.readyState||provider?.state||"").toUpperCase()!=="READY")throw operationError("PROVIDER_RECONCILIATION_REQUIRED","Provider deployment is not confirmed ready in the registered project.",409,false,String(operation.id));
+      }
+    }
+    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:lease.notApplicable?"not_applicable":"READY",deploymentId:String(installation?.vercel_deployment_id||"")});
     operation=await patchOperation(String(operation.id),{
       state:"completed",
       completed_at:new Date().toISOString(),
@@ -154,15 +182,18 @@ export async function runBaseLifecycleOperation(input:{
   }catch(error:any){
     const code=String(error?.code||"BASE_OPERATION_FAILED");
     const detail=String(error?.message||"Base lifecycle operation failed.");
+    let settled=!lease.acquisitionAttempted;
+    if(lease.acquired&&!lease.authorized){
+      try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
+    }
     try{
       await patchOperation(String(operation.id),{
-        state:"failed",
-        error_code:code,
+        ...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),
+        error_code:settled?code:"OPERATION_RECONCILIATION_REQUIRED",
         error_detail:detail,
-        completed_at:new Date().toISOString(),
-        result:{recovery:error?.updateRecovery||error?.recovery||null}
+        result:{recovery:error?.updateRecovery||error?.recovery||null,authorityOperationId:lease.operationId,providerReconciliationRequired:!settled}
       });
     }catch{}
-    throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code});
-  }
+    throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code:settled?code:"OPERATION_RECONCILIATION_REQUIRED"});
+  }finally{clearInterval(heartbeat);}
 }
