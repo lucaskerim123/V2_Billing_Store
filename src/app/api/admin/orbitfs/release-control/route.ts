@@ -76,7 +76,8 @@ export async function POST(req:Request){
     if(action==="publish"||action==="republish")await assertCustomerPublicationReady(id);
     const payload:any={action};
     if(action==="promote")payload.target_channel=String(body.targetChannel||body.target_channel||"").trim().toLowerCase();
-    if(action==="revise"){for(const key of ["title","description","changelog","customer_notes","internal_notes","severity","required","rollout","minimum_version","rollback_version"]){if(Object.prototype.hasOwnProperty.call(body,key))payload[key]=body[key];}}
+    if(action==="revise"&&["minimum_version","rollback_version","minimumBaseVersion","minimumUpdaterProtocol","components","checksum","source_sha"].some(key=>Object.prototype.hasOwnProperty.call(body,key)))throw Object.assign(new Error("Technical release configuration belongs to License Manager"),{status:403});
+    if(action==="revise"){for(const key of ["title","description","changelog","customer_notes","internal_notes","severity","required","rollout"]){if(Object.prototype.hasOwnProperty.call(body,key))payload[key]=body[key];}}
     const result=await masterRequest(`/api/v1/releases/${encodeURIComponent(id)}`,{method:"POST",body:JSON.stringify(payload)},"billing");
     return Response.json(result,{headers:{"cache-control":"no-store"}});
   }catch(e){return httpError(e)}
