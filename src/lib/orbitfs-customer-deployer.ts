@@ -211,7 +211,7 @@ async function readArtifact(release:any):Promise<ParsedArtifact>{
   if(artifact.bytes.byteLength>75*1024*1024)fail("Release artifact exceeds the customer deployer size limit",413);
   const digest=checksum(artifact.bytes);
   const expected=String(release.sha256||release.checksum||release.artifactSha256||"").trim().toLowerCase();
-  if(expected&&expected!==digest)fail("Release artifact checksum does not match License Master metadata",422);
+  if(!/^[a-f0-9]{64}$/.test(expected)||expected!==digest)fail("Release artifact checksum does not match License Master metadata",422);
   const raw=gunzipArtifact(artifact.bytes);
   if(raw.byteLength>MAX_TOTAL_BYTES*3)fail("Release package exceeds the customer deployer unpacked size limit",413);
   return {root:parseArtifact(raw,release),artifactSha256:digest};
@@ -219,7 +219,7 @@ async function readArtifact(release:any):Promise<ParsedArtifact>{
 function validateBaseRuntimeOwnership(pkg:Package,release:any){
   const ownership=(pkg as any).runtimeOwnership&&typeof (pkg as any).runtimeOwnership==="object"&&!Array.isArray((pkg as any).runtimeOwnership)?(pkg as any).runtimeOwnership:{};
   const excluded=Array.isArray(ownership.excludedUpdateTargets)?ownership.excludedUpdateTargets.map((value:any)=>String(value||"").trim().toLowerCase()).filter(Boolean).sort():[];
-  if(String(ownership.base||"")!=="base-deployer-updater"||String(ownership.innerDeployer||"")!=="base"||String(ownership.engineUpdaterExecutor||"")!=="base-inner-deployer-v1"||excluded.join(",")!==["apex","mcp","studio"].sort().join(",")){
+  if(String(ownership.base||"")!=="base-deployer-updater"||String(ownership.innerDeployer||"")!=="base"||!["base-inner-deployer-v1","orbitfs-updater-v2"].includes(String(ownership.engineUpdaterExecutor||""))||excluded.join(",")!==["apex","mcp","studio"].sort().join(",")){
     fail("Base package does not declare the required Base / inner-deployer ownership boundary",422,"BASE_RUNTIME_OWNERSHIP_INVALID");
   }
   const packagedProtocol=Number((pkg as any).engineDeployerProtocol??(pkg as any).releaseInfo?.engineDeployerProtocol??0);
@@ -1058,6 +1058,7 @@ async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,
   if(!hostUrl)fail("Registered Engine domain is not verified against the existing project",409,"ENGINE_DOMAIN_UNVERIFIED");
   const policy=engine.executionPolicy||{};
   if(policy.artifact!=="complete-engine-snapshot"||policy.fileClassification!=="component"||policy.componentFiles!=="apply-only-when-authorized")fail("Engine package does not provide a complete classified snapshot",422,"ENGINE_PACKAGE_POLICY_INVALID");
+  if(!Array.isArray(engine.files)||engine.files.some((row:any)=>!/^[a-f0-9]{64}$/i.test(String(row?.sha256||""))||!Number.isSafeInteger(row?.size)||row.size<0))fail("Engine package files must carry exact checksums and byte counts",422,"ENGINE_FILE_INTEGRITY_REQUIRED");
   const incoming=validateFiles(engine.files,"Engine update payload").map(row=>({...row,component:String(row.component||"")}));
   const plan=composeEngineSnapshot(prior.fileInventory,incoming,components);
   const tree=await vercelApi(String(install.auth_user_id),"/v6/deployments/"+encodeURIComponent(previousDeploymentId)+"/files");
@@ -1116,7 +1117,7 @@ async function commitEngineInventory(install:any,expectedDeploymentId:string,hos
   const sql="do $orbitfs_engine$ begin "+
     "update public.orbitfs_settings set value=coalesce(value,'{}'::jsonb)||"+jsonSql({...hostPatch,lastSyncAt:stamp,lastHealthAt:stamp,lastError:null,updatedAt:stamp})+",updated_at=now() where scope_type='global' and scope_id='' and key='engine_host.shared' and value->>'installationId'="+sqlLiteral(installationId)+" and value->>'deploymentId'="+sqlLiteral(expectedDeploymentId)+"; if not found then raise exception 'Engine host changed during execution'; end if; "+
     "update public.orbitfs_settings set value=coalesce(value,'{}'::jsonb)||"+jsonSql({engineReleaseVersion:engine.version,engine})+",updated_at=now() where scope_type='global' and scope_id='' and key='updates.active_release' and value->'engine'->>'deploymentId'="+sqlLiteral(expectedDeploymentId)+"; if not found then raise exception 'Engine source inventory changed during execution'; end if; "+
-    addonStatements+" end $orbitfs_engine$;";
+    addonStatements+" end; $orbitfs_engine$;";
   await engineSettingsQuery(install,sql);
 }
 async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBundle,engine:Package,channel:string,components:string[],prepared:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>,progress?:OperationProgress){
@@ -1575,7 +1576,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     let preparedEngine:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>|null=null;
     if(appliesEngine){
       preparedEngine=await prepareDirectEngineUpdate(install,release,engine!,engineComponents);
-      verifiedEngineConnection=await updaterConnection(install);
+      verifiedEngineConnection={engineProjectId:preparedEngine.projectId,engineProjectName:preparedEngine.projectName,engineHostUrl:preparedEngine.hostUrl,engineDeploymentId:preparedEngine.previousDeploymentId};
       await event(install,"update.engine.preflight","ok","Inner Deployer provenance and Shared Engine Host connection verified before addon database changes",{
         releaseId:release.id,
         releaseVersion:release.version,
@@ -1674,7 +1675,8 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
           }}:{}),
           ...(engineResult?{updaterConnection:{
             ...((install.metadata?.updaterConnection&&typeof install.metadata.updaterConnection==="object")?install.metadata.updaterConnection:{}),
-            linked:true,
+            linked:true,autoVerified:true,provenance:"inner-deployer-v1",verifiedAt:appliedAt,
+            engineProjectId:verifiedEngineConnection.engineProjectId,engineProjectName:verifiedEngineConnection.engineProjectName,
             engineDeploymentId:engineResult.deploymentId||null,
             engineHostUrl:engineResult.hostUrl||install.metadata?.updaterConnection?.engineHostUrl||null,
             updatedAt:appliedAt
@@ -1683,11 +1685,11 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       };
       const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();
       if(error)throw error;
+      locallyCommitted=true;
       const historyDeploymentId=basePatchResult?.deploymentId||engineResult?.deploymentId||null;
       const historyDeploymentUrl=basePatchResult?.deploymentUrl||engineResult?.hostUrl||null;
       const history=await licenseDb().from("orbitfs_installation_releases").insert({installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:bundle.sourceCommit||expectedSource(release)||null,vercel_deployment_id:historyDeploymentId,deployment_url:historyDeploymentUrl,action:"update",release_type:"update",components,status:"ready",ready_at:appliedAt});
       if(history.error)throw history.error;
-      locallyCommitted=true;
       const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
       const customer=customerResult.data||null;
       await masterExecuteDeployment({action:"update",phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,baseVersion:String(install.release_version||""),productVersion:String(install.release_version||""),previousVersion:install.release_version||null,deploymentId:historyDeploymentId,deploymentUrl:historyDeploymentUrl,projectId:install.vercel_project_id,projectName:install.vercel_project_name,componentState,components:componentState,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
