@@ -1,0 +1,43 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
+
+test("Billing final review has distinct Base and System Update workspaces and no technical approval controls",()=>{
+ const nav=read("src/app/admin/AdminLayoutClient.tsx");
+ const base=read("src/app/admin/orbitfs/base-deployment/page.tsx");
+ const update=read("src/app/admin/orbitfs/update-release-deployer/page.tsx");
+ const handoff=read("src/app/api/admin/orbitfs/release-handoff/route.ts");
+ assert.ok(nav.includes('href:"/admin/orbitfs/base-deployment"'));
+ assert.ok(nav.includes('href:"/admin/orbitfs/update-release-deployer"'));
+ assert.ok(base.includes('releaseType:"base"'));
+ assert.ok(update.includes('releaseType:"update"'));
+ assert.ok(!update.includes('reviewAction("approve")'));
+ assert.ok(!update.includes('reviewAction("validate")'));
+ assert.ok(handoff.includes("TECHNICAL_REVIEW_IN_LICENSE_MANAGER"));
+});
+test("both publication flows require authoritative validation, artifact identity and enabled customer channel",()=>{
+ const guard=read("src/lib/orbitfs-publication.ts");
+ for(const key of ["expectedType","review_status","validation?.status","checksum","customer_visible!==true","archived_at"])assert.ok(guard.includes(key),key);
+ const publish=read("src/app/api/admin/orbitfs/release-publish/route.ts");
+ const control=read("src/app/api/admin/orbitfs/release-control/route.ts");
+ assert.ok(publish.includes("requireOrbitAdminManage"));
+ assert.ok(publish.includes("assertCustomerPublicationReady(id,expectedType||undefined)"));
+ assert.ok(control.includes('if(action==="publish"||action==="republish")await assertCustomerPublicationReady(id)'));
+});
+test("customer updater mounts once and all existing deployment execution entry points share the operation ledger",()=>{
+ const home=read("src/app/portal/orbitfs/page.tsx");
+ const page=read("src/app/portal/orbitfs/releases/page.tsx");
+ const layout=read("src/app/portal/orbitfs/releases/layout.tsx");
+ assert.ok(home.includes('href="/portal/orbitfs/base"'));
+ assert.ok(home.includes('href="/portal/orbitfs/releases"'));
+ assert.ok(!home.includes("<UpdateManagement"));
+ assert.ok(!page.includes("<OrbitFSUpdateReleaseSystem"));
+ assert.equal((layout.match(/<OrbitFSUpdateReleaseSystem\/>/g)||[]).length,1);
+ for(const route of ["src/app/api/admin/orbitfs/deploy/route.ts","src/app/api/internal/orbitfs/customer-operation/route.ts","src/app/api/orbitfs/installations/[id]/deploy/route.ts","src/app/api/orbitfs/installations/[id]/rollback-update/route.ts"]){
+  const source=read(route);
+  assert.ok(source.includes("runBaseLifecycleOperation({"),route);
+  assert.ok(!source.includes("await runCustomerDeployer("),route);
+  assert.ok(!source.includes("await rollbackCustomerUpdate("),route);
+ }
+});
