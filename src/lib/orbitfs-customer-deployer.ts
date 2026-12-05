@@ -1091,7 +1091,7 @@ async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,
 async function signedEngineHealth(install:any,url:string,projectId:string){
   const origin=normalizedHttpsOrigin(url);
   if(!origin)fail("Engine validation URL is invalid",409,"ENGINE_HEALTH_UNVERIFIED");
-  const secret=await customerInstallationDbSecret(String(install.id)),timestamp=String(Date.now());
+  const secret=await customerInstallationDbSecret(String(install.id)),timestamp=String(Math.floor(Date.now()/1000));
   const signature=createHmac("sha256",secret).update(timestamp+".").digest("hex");
   const response=await fetch(origin+"/api/host/link",{method:"GET",headers:{"x-orbitfs-engine-secret":secret,"x-orbitfs-timestamp":timestamp,"x-orbitfs-signature":signature},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20000)});
   const body=await response.json().catch(()=>null);
