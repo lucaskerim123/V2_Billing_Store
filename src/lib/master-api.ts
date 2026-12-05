@@ -137,7 +137,7 @@ export type MasterDeploymentResult={
   execution?:string;
 };
 function operationKind(input:any){
-  return input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
+  return input.action==="lifecycle"?"lifecycle":input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
 }
 async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish",extra:Record<string,unknown>={}){
   const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,...extra})},"deployer");
@@ -148,7 +148,7 @@ export async function claimExecutionLease(input:any){
   const lease=currentExecutionLease();
   if(!lease)throw Object.assign(new Error("Deployment execution requires a tracked Billing operation."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
   const installationId=String(input.installationId||""),licenseId=String(input.licenseId||""),releaseId=String(input.releaseId||""),kind=operationKind(input);
-  if(!licenseId||!releaseId||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  if(!licenseId||(!releaseId&&kind!=="lifecycle")||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   if(!lease.acquired){
     lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;
     await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind});
@@ -215,5 +215,16 @@ export async function masterRecordInstallationPanelDomain(input:any){
   return masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action:"record"})},"deployer");
 }
 
-export async function masterInstallationLifecycle(input:any){return masterRequest("/api/v1/installations/lifecycle",{method:"POST",body:JSON.stringify(input)},"deployer");}
+export async function masterInstallationLifecycle(input:any){
+  const lease=currentExecutionLease();
+  const mutation=!["plan","status"].includes(String(input.phase||"plan"));
+  if(lease&&mutation&&(!lease.acquired||lease.kind!=="lifecycle"||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")))throw Object.assign(new Error("Lifecycle request differs from the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  const result=await masterRequest("/api/v1/installations/lifecycle",{method:"POST",body:JSON.stringify({...input,...(lease&&mutation?{operationId:lease.operationId}:{})})},"deployer");
+  if(lease&&mutation){
+    if(result?.ok!==true||result.operationId!==lease.operationId||result.action!==input.action||result.phase!==input.phase||(input.phase==="authorize"&&result.authorized!==true))throw Object.assign(new Error("Lifecycle authority receipt was not confirmed."),{status:503,code:"LIFECYCLE_RECEIPT_UNVERIFIED"});
+    if(input.phase==="authorize")lease.authorized=true;
+    if(input.phase==="completed")lease.reported=true;
+  }
+  return result;
+}
 export const licensingAuthority="orbitfs-license-master-v2";
