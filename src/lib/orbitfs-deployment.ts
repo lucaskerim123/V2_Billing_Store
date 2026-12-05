@@ -1,3 +1,4 @@
+import {currentExecutionLease} from "@/lib/orbitfs-execution-context";
 import {createHash,randomBytes} from "node:crypto";
 import {errorMessage} from "@/lib/error-message";
 import {gunzipSync} from "node:zlib";
@@ -540,7 +541,10 @@ export async function initializeSupabaseDatabase(install:any,releaseId?:string){
   if(!release?.id)throw Object.assign(new Error(releaseId?"Selected Base release is no longer published in License Master":"No published Base release is available for this channel"),{status:409});
   if(String(release.channel||channel)!==channel)throw Object.assign(new Error("Selected Base release does not match the installation release channel"),{status:409});
   if(install.database_initialized_at)assertInitializedBaseArtifact(install,release);
-  const authorization=await masterExecuteDeployment({action:"deploy",phase:"authorize",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId,channel,productVersion:String(release.version)});
+  assertCustomerSupabaseRef(String(install.supabase_project_ref));
+  const lease=currentExecutionLease();
+  if(!lease)throw Object.assign(new Error("Database initialization requires a tracked operation."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
+  const authorization=await masterExecuteDeployment({action:"deploy",phase:"authorize",initializationOnly:true,databaseProjectRef:String(install.supabase_project_ref),releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId,channel,productVersion:String(release.version)});
   if(!authorization?.ok)throw Object.assign(new Error("License Manager did not authorize Base initialization."),{status:403,code:"BASE_INITIALIZATION_NOT_AUTHORIZED"});
   const accessContract=databaseRuntimeAccessContract(release);
   await assertSupabaseProjectReady(install);
@@ -554,6 +558,7 @@ export async function initializeSupabaseDatabase(install:any,releaseId?:string){
     await event(install,"database.release_artifact_failed","error",message,{releaseId:String(release.id),releaseVersion:String(release.version||""),releaseChannel:channel,code:String(error?.code||""),status:Number(error?.status)||null});
     throw error;
   }
+  if(!lease.initialization||lease.initialization.databaseSchemaSha256!==schemaAsset.sha256)throw Object.assign(new Error("Database snapshot checksum differs from the authorized initialization."),{status:409,code:"DATABASE_SCHEMA_AUTHORITY_MISMATCH"});
   const effectiveSchema=schemaAsset.schemaVersion;
   const rawSql=schemaAsset.sql;
   if(!rawSql.includes("-- OrbitFS Base customer database snapshot"))throw Object.assign(new Error("Published Base database asset is not a generated OrbitFS customer snapshot"),{status:422,code:"BASE_SCHEMA_SNAPSHOT_INVALID"});
@@ -717,6 +722,7 @@ insert into storage.buckets(id,name,public,file_size_limit) values ('orbitfs-fil
   }
   const {data,error}=await licenseDb().from("orbitfs_installations").update({schema_version:effectiveSchema,database_initialized_at:new Date().toISOString(),state:"awaiting_vercel",last_error:null,release_id:String(release.id),release_version:String(release.version),release_sha256:String(release.sha256||release.checksum||""),release_source_commit:release.source_sha||release.source_commit||release.manifest?.sourceCommit||null,release_channel:channel}).eq("id",install.id).select().single();if(error)throw error;
   await event(data,"database.ready","ok",`Customer database initialized and verified with OrbitFS database schema ${effectiveSchema}`,{releaseId:release.id,releaseVersion:release.version,databaseSchemaVersion:effectiveSchema,databaseSchemaSha256:schemaAsset.sha256,databaseSchemaSource:schemaAsset.source,databaseMigrationCount:"migrationCount" in schemaAsset?schemaAsset.migrationCount:null,databaseLatestMigration:"latestMigration" in schemaAsset?schemaAsset.latestMigration:null,baseMigrationId,profileStateConflictCompatibilityApplied:obsoleteProfileConflict,namedUniqueConstraintCompatibilityCount:namedUniqueAdds,runtimeAccessContractVersion:accessContract.version,runtimeAccessLegacyCompatibility:accessContract.legacyCompatibility});
+  lease.databaseVerified=true;
   return data;
 }
 
