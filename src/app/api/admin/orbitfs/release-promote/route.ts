@@ -1,9 +1,9 @@
 import {masterPromoteRelease,masterRequest} from "@/lib/master-api";
-import {httpError,requireOrbitAdmin} from "@/lib/orbitfs-deployment";
+import {httpError,requireOrbitAdminManage} from "@/lib/orbitfs-deployment";
 
 export async function POST(req:Request){
   try{
-    await requireOrbitAdmin(req);
+    await requireOrbitAdminManage(req);
     const body=await req.json().catch(()=>({}));
     const id=String(body.releaseId||body.id||"").trim();
     const target=String(body.targetChannel||body.target_channel||"").trim().toLowerCase();
@@ -20,7 +20,7 @@ export async function POST(req:Request){
     if(String(current?.release?.manifest?.validation?.status||"")!=="passed")throw Object.assign(new Error("License Manager validation must pass before changing release channel"),{status:409});
     const channels=Array.isArray(channelResult?.channels)?channelResult.channels:[];
     const channel=channels.find((c:any)=>String(c.channel||"").toLowerCase()===target);
-    if(!channel||channel.enabled===false||channel.customer_visible===false)throw Object.assign(new Error("Target channel is not enabled for customer publication"),{status:409});
+    if(!channel||channel.enabled!==true||channel.customer_visible!==true)throw Object.assign(new Error("Target channel is not enabled for customer publication"),{status:409});
     return Response.json(await masterPromoteRelease(id,target),{headers:{"cache-control":"no-store"}});
   }catch(e){return httpError(e)}
 }
