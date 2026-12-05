@@ -150,8 +150,16 @@ export async function claimExecutionLease(input:any){
   const installationId=String(input.installationId||""),licenseId=String(input.licenseId||""),releaseId=String(input.releaseId||""),kind=operationKind(input);
   if(!licenseId||!releaseId||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   if(!lease.acquired){
-    lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;lease.acquisitionAttempted=true;
-    await operationRequest(lease,"acquire");
+    lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;
+    await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind});
+    lease.acquisitionAttempted=true;
+    try{await operationRequest(lease,"acquire");}
+    catch(error:any){
+      // A definitive authorization denial is not an uncertain provider claim.
+      // Timeouts and unverified responses remain locked for reconciliation.
+      if([400,401,403,409,423].includes(Number(error?.status))&&["INVALID_OPERATION_REQUEST","UNAUTHORIZED","LICENSE_NOT_ELIGIBLE","INSTALLATION_RELEASED","INSTALLATION_NOT_REGISTERED","INSTALLATION_DEPLOYMENT_LOCKED","INSTALLATION_OPERATION_LOCKED","LICENSE_ROTATION_REQUIRED"].includes(String(error?.code||"")))lease.acquisitionAttempted=false;
+      throw error;
+    }
     lease.acquired=true;
   }
   return lease;
