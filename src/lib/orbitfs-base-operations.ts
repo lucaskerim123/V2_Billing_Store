@@ -1,5 +1,5 @@
 import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
-import {heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
+import {claimExecutionLease,heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
 import {vercelApi,initializeSupabaseDatabase} from "@/lib/orbitfs-deployment";
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
@@ -78,7 +78,8 @@ export async function runBaseLifecycleOperation(input:{
     version:input.version||null,
     releaseId:input.releaseId||null,
     channel:String(input.channel||install.release_channel||"stable").toLowerCase(),
-    reason:input.reason||null
+    reason:input.reason||null,
+    ...(action==="initialize"?{databaseProjectRef:install.supabase_project_ref||null}:{})
   });
 
   await expireStaleBaseOperations(String(install.id));
@@ -136,6 +137,7 @@ export async function runBaseLifecycleOperation(input:{
   try{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
     const freshInstall=await currentInstallation(String(install.id));
+    if(action==="initialize"&&(freshInstall.supabase_project_ref!==install.supabase_project_ref||freshInstall.installation_id!==install.installation_id))throw operationError("INSTALLATION_TARGET_CHANGED","Database target changed after the initialization request.",409,false,String(operation.id));
     const installation=await withExecutionLease(lease,()=>action==="initialize"?initializeSupabaseDatabase(freshInstall,input.releaseId):action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
       const progressPatch:any={state,detail:{...(operation?.detail||{}),...detail}};
       if(detail && typeof detail==="object"){
@@ -198,4 +200,65 @@ export async function runBaseLifecycleOperation(input:{
     }catch{}
     throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code:settled?code:"OPERATION_RECONCILIATION_REQUIRED"});
   }finally{clearInterval(heartbeat);}
+}
+
+/** Lifecycle provider mutations use the same unique active ledger as Base/Update. */
+export async function runTrackedLifecycleMutation<T extends {installation:any}>(input:{
+ install:any; action:"undeploy"|"uninstall"; jobId:string;
+ options:{removeDatabase:boolean;removeStorage:boolean;releaseLicense:boolean};
+ execute:(fresh:any)=>Promise<T>;
+}):Promise<T>{
+ const {install,action,jobId,options}=input;
+ const key="lifecycle-"+jobId;
+ const requestFingerprint=fingerprint({action,jobId,options,installationId:install.installation_id,projectId:install.vercel_project_id||null,databaseProjectRef:install.supabase_project_ref||null});
+ await expireStaleBaseOperations(String(install.id));
+ const previous=await operationByKey(String(install.id),key);
+ if(previous){
+  if(previous.request_fingerprint!==requestFingerprint)throw operationError("IDEMPOTENCY_KEY_REUSE","Lifecycle plan identity or target changed.",409,false,String(previous.id));
+  // A completed job is handled by the caller using its durable result.
+  throw operationError(previous.state==="completed"?"LIFECYCLE_ALREADY_COMPLETED":"OPERATION_RECONCILIATION_REQUIRED","This lifecycle job has already been submitted. Inspect its recorded result before attempting another operation.",409,false,String(previous.id));
+ }
+ const created=await licenseDb().from("orbitfs_deployment_operations").insert({
+  installation_id:install.id,auth_user_id:install.auth_user_id,action:"lifecycle",
+  idempotency_key:key,request_fingerprint:requestFingerprint,state:"requested",
+  current_release_id:install.release_id||null,vercel_project_id:install.vercel_project_id||null,vercel_deployment_id:install.vercel_deployment_id||null,
+  detail:{lifecycleAction:action,jobId,options,installationId:install.installation_id,databaseProjectRef:install.supabase_project_ref||null}
+ }).select().single();
+ if(created.error){
+  if(String(created.error.code)==="23505")throw operationError("OPERATION_IN_PROGRESS","Another installation operation owns this installation.",409,true,(await activeOperation(String(install.id)))?.id||null);
+  throw created.error;
+ }
+ let operation=created.data;
+ const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation.detail||{}),authorityClaim:identity}});}};
+ let running=false;
+ const timer=setInterval(async()=>{
+  if(running)return;running=true;
+  try{await heartbeatExecutionLease(lease);await patchOperation(String(operation.id),{});}
+  catch{console.error("[orbitfs/lifecycle] Operation heartbeat unavailable; ownership retained");}
+  finally{running=false;}
+ },15000);
+ try{
+  const fresh=await currentInstallation(String(install.id));
+  if(fresh.installation_id!==install.installation_id||fresh.auth_user_id!==install.auth_user_id||fresh.vercel_project_id!==install.vercel_project_id||fresh.supabase_project_ref!==install.supabase_project_ref)throw operationError("INSTALLATION_TARGET_CHANGED","Lifecycle targets changed. Create a new plan.",409,false,String(operation.id));
+  const binding=await licenseDb().from("license_bindings").select("license_id").eq("id",String(fresh.license_binding_id||"")).eq("auth_user_id",String(fresh.auth_user_id)).is("archived_at",null).maybeSingle();
+  if(binding.error)throw binding.error;
+  const licenseId=String(binding.data?.license_id||"");
+  if(!licenseId)throw operationError("LICENSE_BINDING_REQUIRED","An authoritative licence binding is required.",409,false,String(operation.id));
+  operation=await patchOperation(String(operation.id),{state:"authorising"});
+  const result=await withExecutionLease(lease,async()=>{
+   await claimExecutionLease({action:"lifecycle",installationId:lease.installationId,licenseId,releaseId:fresh.release_id||""});
+   return input.execute(fresh);
+  });
+  if(!lease.authorized||!lease.reported||!result.installation)throw operationError("LIFECYCLE_RECEIPT_REQUIRED","Lifecycle did not establish verified completion.",409,false,String(operation.id));
+  await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"lifecycle_verified"});
+  await patchOperation(String(operation.id),{state:"completed",completed_at:new Date().toISOString(),result:{jobId,installationId:result.installation.installation_id||null}});
+  return result;
+ }catch(error:any){
+  let settled=!lease.acquisitionAttempted;
+  if(lease.acquired&&!lease.authorized){
+   try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
+  }
+  await patchOperation(String(operation.id),{...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),error_code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED",error_detail:String(error?.message||"Lifecycle failed"),result:{jobId,providerReconciliationRequired:!settled}}).catch(()=>{});
+  throw Object.assign(error instanceof Error?error:new Error("Lifecycle failed"),{operationId:String(operation.id),code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED"});
+ }finally{clearInterval(timer);}
 }
