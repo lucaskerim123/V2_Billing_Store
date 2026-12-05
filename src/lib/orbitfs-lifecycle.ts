@@ -292,8 +292,14 @@ export async function executeOrbitfsLifecycle(install:any,action:OrbitfsLifecycl
     if(options.removeDatabase||options.removeStorage||options.releaseLicense)throw Object.assign(new Error("Destructive or licence-release actions require an exact confirmed lifecycle plan."),{status:409,code:"LIFECYCLE_PLAN_REQUIRED"});
     job=(await planOrbitfsLifecycle(install,action,options)).job;
   }
-  if(job.action!==action||job.plan?.installationId!==String(install.installation_id||"")||Object.keys(options).some(key=>Boolean(job.options?.[key])!==options[key as keyof OrbitfsLifecycleOptions]))throw Object.assign(new Error("Lifecycle plan options or identity differ from the confirmed request."),{status:409,code:"LIFECYCLE_JOB_MISMATCH"});
-  if(job.status==="completed")return {installation:install,job,result:job.result,replayed:true};
+  if(job.action!==action||Object.keys(options).some(key=>Boolean(job.options?.[key])!==options[key as keyof OrbitfsLifecycleOptions]))throw Object.assign(new Error("Lifecycle plan options differ from the confirmed request."),{status:409,code:"LIFECYCLE_JOB_MISMATCH"});
+  if(job.status==="completed"){
+    const receipt=await licenseDb().from("orbitfs_deployment_operations").select("id,state,result").eq("installation_id",install.id).eq("idempotency_key","lifecycle-"+String(job.id)).maybeSingle();
+    if(receipt.error)throw receipt.error;
+    if(receipt.data?.state!=="completed"||String(receipt.data.result?.jobId||"")!==String(job.id))throw Object.assign(new Error("The lifecycle job is locally complete but its authoritative operation must be reconciled."),{status:409,code:"OPERATION_RECONCILIATION_REQUIRED",operationId:receipt.data?.id||null});
+    return {installation:install,job,result:job.result,replayed:true};
+  }
+  if(job.plan?.installationId!==String(install.installation_id||""))throw Object.assign(new Error("Lifecycle plan installation identity changed."),{status:409,code:"LIFECYCLE_JOB_MISMATCH"});
   if(job.status!=="planned")throw Object.assign(new Error("The previous lifecycle attempt requires reconciliation."),{status:409,code:"OPERATION_RECONCILIATION_REQUIRED"});
   return runTrackedLifecycleMutation({install,action,jobId:String(job.id),options,execute:fresh=>executeLifecycleLocked(fresh,action,options,job)});
 }
