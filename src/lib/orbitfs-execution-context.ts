@@ -11,6 +11,7 @@ export type ExecutionLease={
  authorized:boolean;
  reported:boolean;
  notApplicable:boolean;
+ persistClaim?:(identity:{operationId:string;installationId:string;licenseId:string;releaseId:string;kind:string})=>Promise<void>;
 };
 const context=new AsyncLocalStorage<ExecutionLease>();
 export function currentExecutionLease(){return context.getStore();}
