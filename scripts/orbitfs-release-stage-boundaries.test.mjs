@@ -97,3 +97,19 @@ test("database initialization is serialized with deployment and reports a databa
  assert.match(migration,/'initialize'/);
  assert.doesNotMatch(migration,/drop index|delete from/i);
 });
+
+test("lifecycle removal cannot bypass the shared operation or reuse a mismatched plan",()=>{
+ const lifecycle=read("src/lib/orbitfs-lifecycle.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const authority=read("src/lib/master-api.ts");
+ assert.match(lifecycle,/runTrackedLifecycleMutation\(\{/);
+ assert.match(lifecycle,/LIFECYCLE_PLAN_STALE/);
+ assert.match(lifecycle,/LIFECYCLE_PLAN_REQUIRED/);
+ assert.match(lifecycle,/receipt\.data\?\.state!=="completed"/);
+ const locked=lifecycle.slice(lifecycle.indexOf("async function executeLifecycleLocked"));
+ assert.ok(locked.indexOf('phase:"authorize"')<locked.indexOf("await removeVercelProject"));
+ assert.match(lifecycle,/Provider project deletion is not yet confirmed/);
+ assert.match(ledger,/claimExecutionLease\(\{action:"lifecycle"/);
+ assert.match(ledger,/providerState:"lifecycle_verified"/);
+ assert.match(authority,/lease&&mutation\?\{operationId:lease.operationId\}/);
+});
