@@ -1,3 +1,4 @@
+import {currentExecutionLease} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
 import {composeBaseReleaseFiles} from "@/lib/base-update-patches.mjs";
@@ -978,6 +979,8 @@ async function sharedEngineHostHealthy(hostUrl:string){
 // coordinates the customer operation and reports its result; it must not
 // build or upload an independent Engine deployment.
 async function callBaseInnerDeployer(install:any,input:Record<string,unknown>){
+  const lease=currentExecutionLease();
+  if(!lease?.authorized||!lease.acquired||lease.installationId!==String(install.installation_id))fail("Engine execution must belong to the active authorized Billing operation",409,"OPERATION_CONTEXT_REQUIRED");
   const baseUrl=String(install.production_url||install.deployment_url||"").trim().replace(/\/+$/,"");
   if(!/^https:\/\/[^/]+$/i.test(baseUrl))fail("Registered Base production URL is unavailable",409,"BASE_INNER_DEPLOYER_URL_REQUIRED");
   const secret=await customerInstallationDbSecret(String(install.id));
@@ -988,7 +991,8 @@ async function callBaseInnerDeployer(install:any,input:Record<string,unknown>){
       "x-orbitfs-db-secret":secret,
       "x-orbitfs-installation-id":String(install.installation_id||"")
     },
-    body:JSON.stringify(input),
+    body:JSON.stringify({...input,authorityOperationId:lease!.operationId,authorityReleaseId:lease!.releaseId,authorityComponents:(lease!.executionComponents||[]).filter(component=>component!=="base")}),
+    redirect:"error",
     cache:"no-store",
     signal:AbortSignal.timeout(120000)
   });
