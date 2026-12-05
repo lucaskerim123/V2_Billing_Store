@@ -1,7 +1,6 @@
 import {randomUUID,timingSafeEqual} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
-import {rollbackCustomerUpdate,runCustomerDeployer} from "@/lib/orbitfs-customer-deployer";
-import {runBaseLifecycleOperation,type BaseLifecycleAction} from "@/lib/orbitfs-base-operations";
+import {baseIdempotencyKey,runBaseLifecycleOperation,type BaseLifecycleAction} from "@/lib/orbitfs-base-operations";
 
 function safeEqual(a:string,b:string){const aa=Buffer.from(a),bb=Buffer.from(b);return aa.length===bb.length&&timingSafeEqual(aa,bb)}
 function authorized(req:Request){
@@ -52,23 +51,11 @@ export async function POST(req:Request){
   const releaseId=body.release_id||body.releaseId?String(body.release_id||body.releaseId).trim():undefined;
   const channel=String(body.channel||install.release_channel||"stable").trim().toLowerCase();
   const reason=String(body.reason||"Dev MCP operation").trim();
-  if(action==="update"){
-   const installation=await runCustomerDeployer(install,"update",version,channel,releaseId,reason);
-   return Response.json({ok:true,action,installation},{headers:{"cache-control":"no-store"}});
-  }
-  if(action==="rollback_update"){
-   const result=await rollbackCustomerUpdate(install,reason);
-   return Response.json({ok:true,action,...result},{headers:{"cache-control":"no-store"}});
-  }
-  if(["deploy","base_update","redeploy","rollback"].includes(action)){
+  if(["deploy","base_update","redeploy","rollback","update","rollback_update"].includes(action)){
+   const operationAction=action==="rollback_update"?"update_rollback":action as BaseLifecycleAction;
    const result=await runBaseLifecycleOperation({
-    install,
-    action:action as BaseLifecycleAction,
-    version,
-    channel,
-    releaseId,
-    reason,
-    idempotencyKey:String(body.idempotency_key||body.idempotencyKey||("devmcp-"+randomUUID()))
+    install,action:operationAction,version,channel,releaseId,reason,
+    idempotencyKey:baseIdempotencyKey(req,body,false)||("devmcp-"+randomUUID())
    });
    return Response.json({ok:true,action,...result},{headers:{"cache-control":"no-store"}});
   }
