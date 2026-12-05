@@ -1,0 +1,17 @@
+import {AsyncLocalStorage} from "node:async_hooks";
+
+export type ExecutionLease={
+ operationId:string;
+ installationId:string;
+ licenseId?:string;
+ releaseId?:string;
+ kind?:string;
+ acquisitionAttempted:boolean;
+ acquired:boolean;
+ authorized:boolean;
+ reported:boolean;
+ notApplicable:boolean;
+};
+const context=new AsyncLocalStorage<ExecutionLease>();
+export function currentExecutionLease(){return context.getStore();}
+export function withExecutionLease<T>(lease:ExecutionLease,run:()=>Promise<T>){return context.run(lease,run);}
