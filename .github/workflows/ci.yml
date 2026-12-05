@@ -76,6 +76,9 @@ jobs:
       - name: Verify Master Database Update readiness and package provenance
         run: npm run test:update-master-database-readiness
 
+      - name: Verify OrbitFS final review and execution boundaries
+        run: node --test scripts/orbitfs-release-stage-boundaries.test.mjs
+
       - name: Run complete production preflight
         run: npm run preflight
 
