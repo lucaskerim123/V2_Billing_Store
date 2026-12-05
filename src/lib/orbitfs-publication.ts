@@ -1,6 +1,6 @@
 import {masterRequest} from "@/lib/master-api";
 import {licenseDb} from "@/lib/license-api";
-export async function assertCustomerPublicationReady(id:string){
+export async function assertCustomerPublicationReady(id:string,expectedType?:string){
     const [current,channelResult]=await Promise.all([
       masterRequest(`/api/v1/releases/${encodeURIComponent(id)}`,{method:"GET"},"billing"),
       masterRequest("/api/v1/release-channels?include_disabled=true",{method:"GET"},"billing")
@@ -8,14 +8,16 @@ export async function assertCustomerPublicationReady(id:string){
     const release=current?.release;
     const releaseType=String(release?.release_type||"").toLowerCase();
     if(!["base","update"].includes(releaseType))throw Object.assign(new Error("Unsupported OrbitFS release type"),{status:403});
+    if(expectedType&&releaseType!==expectedType)throw Object.assign(new Error("Release belongs to a different review workspace"),{status:409});
+    if(release?.archived_at||!["draft","withdrawn"].includes(String(release?.status||"")))throw Object.assign(new Error("Only active draft or withdrawn releases can be published"),{status:409});
     if(String(release?.review_status||"")!=="approved")throw Object.assign(new Error("License Manager technical approval is required before final publication"),{status:409});
     if(String(release?.manifest?.validation?.status||"")!=="passed")throw Object.assign(new Error("License Manager validation must pass before final publication"),{status:409});
-    if(!String(release?.checksum||"").trim())throw Object.assign(new Error("Release artifact checksum is missing"),{status:409});
+    if(!/^[a-f0-9]{64}$/i.test(String(release?.checksum||"").trim()))throw Object.assign(new Error("Release artifact checksum is missing"),{status:409});
 
     const channelName=String(release?.channel||"").trim().toLowerCase();
     const channels=Array.isArray(channelResult?.channels)?channelResult.channels:[];
     const channel=channels.find((c:any)=>String(c.channel||"").trim().toLowerCase()===channelName);
-    if(!channel||channel.enabled===false||channel.customer_visible===false)throw Object.assign(new Error("Select an enabled customer-visible release channel before publishing"),{status:409});
+    if(!channel||channel.enabled!==true||channel.customer_visible!==true)throw Object.assign(new Error("Select an enabled customer-visible release channel before publishing"),{status:409});
 
     const manifest=release?.manifest&&typeof release.manifest==="object"?release.manifest:{};
     const presentationResult=await licenseDb().from("orbitfs_release_presentation_overrides").select("*").eq("release_id",id).maybeSingle();
