@@ -1,3 +1,5 @@
+import {currentExecutionLease} from "@/lib/orbitfs-execution-context";
+import {runTrackedLifecycleMutation} from "@/lib/orbitfs-base-operations";
 import {randomUUID} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
 import {customerInstallationDbSecret,customerSupabaseServerKey,event,supabaseApi} from "@/lib/orbitfs-deployment";
@@ -72,13 +74,15 @@ async function customerDatabaseQuery(install:any,query:string){
   return supabaseApi(install.auth_user_id,`/projects/${install.supabase_project_ref}/database/query`,{method:"POST",body:JSON.stringify({query})});
 }
 
-async function engineHostState(install:any){
+async function engineHostState(install:any,strict=false){
   if(!install?.supabase_project_ref||!install?.database_initialized_at)return null;
   try{
     const result=await customerDatabaseQuery(install,`select value from public.orbitfs_settings where scope_type='global' and scope_id='' and key='engine_host.shared' limit 1;`);
     const row=managementRows(result)[0]||null;
-    return row?.value&&typeof row.value==="object"?row.value:null;
-  }catch{return null}
+    const state=row?.value&&typeof row.value==="object"?row.value:null;
+    if(state&&String(state.installationId||"")!==String(install.installation_id||""))throw Object.assign(new Error("Engine host belongs to another installation."),{status:409,code:"ENGINE_INSTALLATION_MISMATCH"});
+    return state;
+  }catch(error){if(strict)throw error;return null}
 }
 
 async function prepareRuntime(install:any,action:OrbitfsLifecycleAction){
@@ -139,8 +143,12 @@ async function removeVercelProject(install:any,projectId:string|null|undefined,l
   const id=String(projectId||"").trim();
   if(!id)return {removed:false,missing:true,label};
   try{
+    const project=await installationVercelApi(install,`/v9/projects/${encodeURIComponent(id)}`);
+    if(String(project?.id||"")!==id)throw Object.assign(new Error("Provider project identity could not be verified."),{status:409,code:"PROJECT_IDENTITY_MISMATCH"});
     await installationVercelApi(install,`/v9/projects/${encodeURIComponent(id)}`,{method:"DELETE"});
-    return {removed:true,missing:false,label,projectId:id};
+    try{await installationVercelApi(install,`/v9/projects/${encodeURIComponent(id)}`);}
+    catch(error:any){if(Number(error?.status)===404)return {removed:true,missing:false,label,projectId:id};throw error;}
+    throw Object.assign(new Error("Provider project deletion is not yet confirmed."),{status:409,code:"PROVIDER_RECONCILIATION_REQUIRED"});
   }catch(error:any){
     if(Number(error?.status)===404)return {removed:false,missing:true,label,projectId:id};
     throw error;
@@ -218,7 +226,7 @@ async function addJobStep(job:any,step:any){
 
 export async function planOrbitfsLifecycle(install:any,action:OrbitfsLifecycleAction,input:any={}){
   const options=lifecycleOptions(action,input);
-  const engine=await engineHostState(install);
+  const engine=await engineHostState(install,true);
   const registration=await runtimeLicenseRegistration(install);
   const plan={
     version:1,
@@ -276,32 +284,43 @@ export async function executeOrbitfsLifecycle(install:any,action:OrbitfsLifecycl
   const options=lifecycleOptions(action,input);
   let job:any=null;
   if(input.jobId){
-    const result=await licenseDb().from("orbitfs_lifecycle_jobs").select("*").eq("id",String(input.jobId)).eq("installation_id",install.id).maybeSingle();
+    const result=await licenseDb().from("orbitfs_lifecycle_jobs").select("*").eq("id",String(input.jobId)).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
     if(result.error)throw result.error;
+    if(!result.data)throw Object.assign(new Error("Confirmed lifecycle plan was not found."),{status:404,code:"LIFECYCLE_JOB_NOT_FOUND"});
     job=result.data;
+  }else{
+    if(options.removeDatabase||options.removeStorage||options.releaseLicense)throw Object.assign(new Error("Destructive or licence-release actions require an exact confirmed lifecycle plan."),{status:409,code:"LIFECYCLE_PLAN_REQUIRED"});
+    job=(await planOrbitfsLifecycle(install,action,options)).job;
   }
-  if(!job){
-    const planned=await planOrbitfsLifecycle(install,action,options);
-    job=planned.job;
-  }
-  if(job.action!==action)throw Object.assign(new Error("Lifecycle job action does not match this request"),{status:409,code:"LIFECYCLE_JOB_MISMATCH"});
+  if(job.action!==action||job.plan?.installationId!==String(install.installation_id||"")||Object.keys(options).some(key=>Boolean(job.options?.[key])!==options[key as keyof OrbitfsLifecycleOptions]))throw Object.assign(new Error("Lifecycle plan options or identity differ from the confirmed request."),{status:409,code:"LIFECYCLE_JOB_MISMATCH"});
+  if(job.status==="completed")return {installation:install,job,result:job.result,replayed:true};
+  if(job.status!=="planned")throw Object.assign(new Error("The previous lifecycle attempt requires reconciliation."),{status:409,code:"OPERATION_RECONCILIATION_REQUIRED"});
+  return runTrackedLifecycleMutation({install,action,jobId:String(job.id),options,execute:fresh=>executeLifecycleLocked(fresh,action,options,job)});
+}
 
+async function executeLifecycleLocked(install:any,action:OrbitfsLifecycleAction,options:OrbitfsLifecycleOptions,job:any){
+  const lease=currentExecutionLease();
+  const licenseId=String(lease?.licenseId||"");
+  if(!lease?.acquired||lease.kind!=="lifecycle"||!licenseId||lease.installationId!==String(install.installation_id))throw Object.assign(new Error("Lifecycle operation ownership is required."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
   const registration=await runtimeLicenseRegistration(install);
-  const licenseId=String(registration?.masterLicenseId||"").trim();
-  const engine=await engineHostState(install);
+  if(registration?.masterLicenseId&&String(registration.masterLicenseId)!==licenseId)throw Object.assign(new Error("Runtime licence differs from the authoritative Billing binding."),{status:409,code:"LICENSE_BINDING_MISMATCH"});
+  const engine=await engineHostState(install,true);
+  const plan=job.plan?.resources;
+  if(!plan||String(plan.panel?.projectId||"")!==String(install.vercel_project_id||"")||String(plan.engineHost?.projectId||"")!==String(engine?.projectId||"")||String(plan.database?.projectRef||"")!==String(install.supabase_project_ref||""))throw Object.assign(new Error("Provider resources changed after planning. Create a new lifecycle plan."),{status:409,code:"LIFECYCLE_PLAN_STALE"});
+  const databaseRef=String(install.supabase_project_ref||"");
+  let storeRef="";
+  try{storeRef=new URL(process.env.NEXT_PUBLIC_SUPABASE_URL||"").hostname.split(".")[0]||""}catch{}
+  if(databaseRef&&databaseRef===storeRef)throw Object.assign(new Error("The Billing database cannot be modified as a customer installation."),{status:403,code:"CUSTOMER_DATABASE_TARGET_INVALID"});
   let current=install;
   const result:any={action,options,jobId:job.id,removed:{},warnings:[]};
 
+  await masterInstallationLifecycle({action,phase:"authorize",licenseId,installationId:install.installation_id,releaseLicense:options.releaseLicense,projectId:install.vercel_project_id||null,deploymentId:install.vercel_deployment_id||null});
   job=await updateJob(job.id,{status:"running",started_at:job.started_at||now(),current_step:"authority",error_code:null,error_message:null});
-  await licenseDb().from("orbitfs_installations").update({state:action==="undeploy"?"undeploying":"uninstalling",last_error:null,updated_at:now()}).eq("id",install.id);
+  const starting=await licenseDb().from("orbitfs_installations").update({state:action==="undeploy"?"undeploying":"uninstalling",last_error:null,updated_at:now()}).eq("id",install.id);
+  if(starting.error)throw starting.error;
 
   try{
-    if(licenseId){
-      await masterInstallationLifecycle({action,phase:"authorize",licenseId,installationId:install.installation_id,releaseLicense:options.releaseLicense,projectId:install.vercel_project_id||null,deploymentId:install.vercel_deployment_id||null});
-      job=await addJobStep(job,{step:"authority",status:"ok",message:"License Manager authorized lifecycle action"});
-    }else{
-      job=await addJobStep(job,{step:"authority",status:"skipped",message:"No runtime licence is registered to this installation"});
-    }
+    job=await addJobStep(job,{step:"authority",status:"ok",message:"License Manager authorized lifecycle action"});
 
     job=await updateJob(job.id,{current_step:"runtime"});
     const runtime=await prepareRuntime(install,action);
@@ -314,7 +333,7 @@ export async function executeOrbitfsLifecycle(install:any,action:OrbitfsLifecycl
       job=await addJobStep(job,{step:"engine",status:"ok",message:result.removed.engineHost.removed?"Shared Engine Host removed":"Shared Engine Host already absent"});
     }
     if(!options.removeDatabase&&install.database_initialized_at){
-      await resetEngineHostState(install).catch((error:any)=>result.warnings.push(`Could not reset Engine Host database state: ${String(error?.message||error)}`));
+      await resetEngineHostState(install);
     }
 
     if(install.vercel_project_id){
@@ -376,7 +395,7 @@ export async function executeOrbitfsLifecycle(install:any,action:OrbitfsLifecycl
   }catch(error:any){
     const code=String(error?.code||"LIFECYCLE_FAILED");
     const message=String(error?.message||"OrbitFS lifecycle operation failed");
-    if(licenseId)await masterInstallationLifecycle({action,phase:"failed",licenseId,installationId:install.installation_id,releaseLicense:options.releaseLicense,error:message,result}).catch(()=>{});
+    if(licenseId&&!lease.reported)await masterInstallationLifecycle({action,phase:"failed",licenseId,installationId:install.installation_id,releaseLicense:options.releaseLicense,error:message,result}).catch(()=>{});
     const steps=Array.isArray(job?.steps)?job.steps:[];
     await updateJob(job.id,{status:steps.length?"partial":"failed",completed_at:now(),error_code:code,error_message:message,result}).catch(()=>{});
     try{await licenseDb().from("orbitfs_installations").update({state:"failed",last_error:message,updated_at:now()}).eq("id",install.id)}catch{}
