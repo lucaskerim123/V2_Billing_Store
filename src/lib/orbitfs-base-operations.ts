@@ -124,7 +124,7 @@ export async function runBaseLifecycleOperation(input:{
     throw created.error;
   }
   operation=created.data;
-  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false};
+  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),authorityClaim:identity}});}};
   let heartbeatInFlight=false;
   const heartbeat=setInterval(async()=>{
     if(heartbeatInFlight)return;
