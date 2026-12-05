@@ -3,8 +3,6 @@
 import Link from "next/link";
 import {useEffect,useMemo,useState} from "react";
 import {createClient} from "@/lib/supabase";
-import BaseManagement from "./base/BaseManagementClient";
-import UpdateManagement from "./releases/UpdateReleaseClient";
 
 type StatusTone="ready"|"warning"|"offline"|"neutral";
 type StatusItem={label:string;value:string;detail:string;tone:StatusTone};
@@ -19,7 +17,6 @@ export default function MyOrbitFSHome(){
   const [data,setData]=useState<any>(null);
   const [loading,setLoading]=useState(true);
   const [message,setMessage]=useState("");
-  const [activePanel,setActivePanel]=useState<"base"|"updates">("base");
 
   async function load(){
     setLoading(true);setMessage("");
@@ -101,20 +98,9 @@ export default function MyOrbitFSHome(){
       <div className="v6c-orbit-landing-art" aria-hidden="true"><i/><b/><span/></div>
     </section>
 
-    <section aria-label="OrbitFS installation and update controls" className="space-y-4">
-      {loading?<div className="rounded-xl border p-4" role="status">Checking installed Base and update availability…</div>:<>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
-          <div>
-            <h2 className="text-lg font-semibold">{installed?"Installed OrbitFS control panel":"First installation — Base Deployer"}</h2>
-            <p className="text-sm">{installed?"Manage Base and its optional Shared Engine/add-ons from the same page. Changes deploy only after manual authorisation.":"Install Base first. Its independent updater remains available without Shared Engine."}</p>
-          </div>
-          {installed&&<div className="flex flex-wrap gap-2" role="group" aria-label="Installed system controls">
-            <button type="button" className={activePanel==="base"?"button-primary":"button-secondary"} aria-pressed={activePanel==="base"} onClick={()=>setActivePanel("base")}>Base management</button>
-            <button type="button" className={activePanel==="updates"?"button-primary":"button-secondary"} aria-pressed={activePanel==="updates"} onClick={()=>setActivePanel("updates")}>Updates and add-ons</button>
-          </div>}
-        </div>
-        <div className="min-w-0 v6c-route-base">{!installed||activePanel==="base"?<BaseManagement embedded/>:<UpdateManagement embedded/>}</div>
-      </>}
+    <section aria-label="OrbitFS installation and update controls" className="v6c-orbit-secondary-grid">
+      <Link className="v6c-orbit-destination compact" href="/portal/orbitfs/base"><small>BASE DEPLOYER</small><h3>{installed?"Base installation management":"Install OrbitFS Base"}</h3><p>Prepare your providers, install Base and manage its infrastructure.</p><span>Open →</span></Link>
+      <Link className="v6c-orbit-destination compact" href="/portal/orbitfs/releases"><small>SYSTEM UPDATER</small><h3>System Updates</h3><p>Review and apply authorized patches to installed Base, Engine and add-ons. Shared Engine is not required for Base-only updates.</p><span>Open →</span></Link>
     </section>
 
     <section className="v6c-orbit-secondary-grid">
