@@ -434,3 +434,21 @@ test("forward component updates use the exact installed version and channel befo
  assert.doesNotMatch(preflight,/await writeEngineCheckpoint/);
  assert.match(source,/activeBasePatchChain\.at\(-2\)\?\.version\|\|install\.release_version/);
 });
+
+
+test("combined rollback validates both targets and all predecessor versions before any provider rollback",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const rollback=source.slice(source.indexOf("export async function rollbackCustomerUpdate"),source.indexOf("type OperationProgress"));
+ const firstMutation=rollback.indexOf("engineResult=await rollbackEngineUpdatePayload");
+ assert.ok(firstMutation>0);
+ for(const check of ["await verifyBasePatchDeployment","await prepareEngineRollback","UPDATE_ROLLBACK_VERSION_UNVERIFIED","UPDATE_ROLLBACK_PREDECESSOR_MISMATCH"])assert.ok(rollback.indexOf(check)>0&&rollback.indexOf(check)<firstMutation,check);
+});
+test("rollback recovery refuses a different predecessor than the authoritative snapshot",async()=>{
+ const pin=x=>{x.authority.authorization.rollbackTargetSnapshot={base:{projectId:"prj_base",deploymentId:"dpl_base"},engine:{projectId:"prj_engine",deploymentId:"dpl_engine"}};};
+ const f=recoveryFixture({rollback:true,change:pin});
+ await f.run();
+ assert.equal(f.finished.length,1);
+ const invalid=recoveryFixture({rollback:true,change:x=>{pin(x);x.authority.authorization.rollbackTargetSnapshot.engine.deploymentId="other";}});
+ await assert.rejects(invalid.run(),e=>e.code==="PROVIDER_RECEIPT_REQUIRED");
+ assert.equal(invalid.finished.length,0);
+});
