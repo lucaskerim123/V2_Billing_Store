@@ -21,3 +21,12 @@ test("reject unsafe paths, missing inventory, duplicate paths and component reas
  assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,mcp,mcp],["mcp"]),/duplicate/i);
  assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,file(mcp.file,"apex","a")],["apex"]),/classification/);
 });
+
+
+test("an Update cannot provision a missing installed Engine or add-on partition",()=>{
+ const shared=file("package.json","shared","a"),mcp=file("src/mcp/a.ts","mcp","b"),apex=file("src/apex/a.ts","apex","c");
+ assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,mcp,apex],["apex"]),/installed.*partition/i);
+ assert.throws(()=>composeEngineSnapshot([mcp],[shared,mcp],["engine-shared"]),/installed.*partition/i);
+ assert.throws(()=>composeEngineSnapshot([mcp],[shared,mcp],["mcp"]),/shared runtime/i);
+ assert.throws(()=>composeEngineSnapshot([shared,mcp],[shared,mcp],["mcp","mcp"]),/execution scope/i);
+});
