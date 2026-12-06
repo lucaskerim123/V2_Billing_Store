@@ -419,3 +419,18 @@ test("completed receipt recovery verifies both authorized project groups",async(
  assert.equal(replay.reports[0].providerTargets.base.deploymentId,"dpl_base");
  assert.equal(replay.reports[0].providerTargets.engine.deploymentId,"dpl_engine");
 });
+
+
+test("forward component updates use the exact installed version and channel before any mutation",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const inventory=source.slice(source.indexOf("export async function verifiedInstalledInventory"),source.indexOf("async function verifiedSelectedEngineHostUrl"));
+ assert.match(inventory,/active\.deploymentId/);
+ assert.match(inventory,/active\.releaseId/);
+ assert.match(inventory,/chain\.at\(-1\)\?\.version/);
+ const start=source.indexOf("const pinnedVersions=");
+ const mutation=source.indexOf("await markUpdateMutation()",start);
+ for(const code of ["UPDATE_COMPONENT_DOWNGRADE_FORBIDDEN","BASE_COMPATIBILITY_CHANNEL_MISMATCH","INSTALLED_COMPONENT_VERSION_REQUIRED"])assert.ok(source.indexOf(code,start)>start&&source.indexOf(code,start)<mutation);
+ const preflight=source.slice(source.indexOf("async function prepareDirectEngineUpdate"),source.indexOf("async function signedEngineHealth"));
+ assert.doesNotMatch(preflight,/await writeEngineCheckpoint/);
+ assert.match(source,/activeBasePatchChain\.at\(-2\)\?\.version\|\|install\.release_version/);
+});
