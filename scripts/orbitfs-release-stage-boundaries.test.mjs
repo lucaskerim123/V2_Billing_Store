@@ -162,28 +162,29 @@ test("tracked execution verifies exact production targets and records the affect
 import ts from "typescript";
 import vm from "node:vm";
 
-function recoveryFixture({components=["base","mcp"],rollback=false,change}={}){
+function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,change}={}){
  const operationId="11111111-1111-4111-8111-111111111111",licenseId="22222222-2222-4222-8222-222222222222";
  const installationId="installation-1",releaseId="release-1";
  const heartbeat=new Date(Date.now()-31*60*1000).toISOString();
  const claim={operationId,licenseId,installationId,releaseId,kind:rollback?"update_rollback":"system_update"};
  const local={id:operationId,state:"verifying",action:rollback?"update_rollback":"update",heartbeat_at:heartbeat,detail:{authorityClaim:claim}};
- const authority={operation_id:operationId,license_id:licenseId,installation_id:installationId,operation_kind:claim.kind,release_id:releaseId,heartbeat_at:heartbeat,authorized_at:heartbeat,reported_phase:"completed",authorization:{executionComponents:[...components]}};
+ const authority={operation_id:operationId,license_id:licenseId,installation_id:installationId,operation_kind:claim.kind,release_id:releaseId,heartbeat_at:heartbeat,authorized_at:heartbeat,reported_phase:replay?null:"completed",authorization:{executionComponents:[...components],checksum:"a".repeat(64)}};
  const base=components.includes("base");
  const receipt={phase:"completed",action:rollback?"rollback":"update",release_id:releaseId,project_id:base?"prj_base":"prj_engine",deployment_id:base?"dpl_base":"dpl_engine",components:Object.fromEntries(components.map(c=>[c,{status:"installed"}]))};
- const update={releaseId,operationId,rollbackOperationId:operationId,components:[...components],basePatchDeploymentId:"dpl_base",engineDeploymentId:"dpl_engine",restoredBaseDeploymentId:"dpl_base",restoredEngineDeploymentId:"dpl_engine"};
- const install={id:"local-1",installation_id:installationId,auth_user_id:"customer-1",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",metadata:{[rollback?"rolledBackUpdate":"appliedUpdate"]:update,updaterConnection:{engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine"}}};
+ const update={releaseId,operationId,rollbackOperationId:operationId,receiptRecoveryVersion:1,sha256:"a".repeat(64),version:"2.0.0",channel:"stable",sourceCommit:"abc",appliedAt:heartbeat,rolledBackAt:heartbeat,componentVersions:Object.fromEntries(components.map(c=>[c,"2.0.0"])),restoredComponentVersions:Object.fromEntries(components.map(c=>[c,"1.0.0"])),components:[...components],basePatchDeploymentId:"dpl_base",engineDeploymentId:"dpl_engine",restoredBaseDeploymentId:"dpl_base",restoredEngineDeploymentId:"dpl_engine"};
+ const install={id:"local-1",installation_id:installationId,auth_user_id:"customer-1",state:"ready",release_version:"1.0.0",deployment_url:"https://base.example.test",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",metadata:{[rollback?"rolledBackUpdate":"appliedUpdate"]:update,updaterConnection:{engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",engineHostUrl:"https://engine.example.test"}}};
  const production={prj_base:"dpl_base",prj_engine:"dpl_engine"};
- const finished=[],writes=[],reads=[];
- change?.({authority,receipt,update,install,production,local});
+ const finished=[],writes=[],reads=[],reports=[],historyWrites=[]; let historyRow=null,activeLease=null;
+ change?.({authority,receipt,update,install,production,local,setHistory:value=>{historyRow=value;}});
  function builder(){
   let patch;
   const q={select:()=>q,eq:()=>q,in:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch){writes.push(patch);return {data:{...local,...patch}};}return {data:local};}};
   return q;
  }
  const dependencies={
-  "@/lib/license-api":{licenseDb:()=>({from:()=>builder()})},
-  "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt}),finishExecutionLease:async(...args)=>{finished.push(args);}},
+  "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
+  "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
+  "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt:replay?null:receipt}),masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
     if(path.startsWith("/v13/deployments/"))return {id,projectId:id==="dpl_base"?"prj_base":"prj_engine",readyState:"READY"};
@@ -194,7 +195,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,change}={}){
  const exports={};
  const compiled=ts.transpileModule(read("src/lib/orbitfs-operation-recovery.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>{assert.ok(dependencies[name],name);return dependencies[name];},URLSearchParams});
- return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat};
+ return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites};
 }
 test("completed combined Update reconciliation verifies both current provider targets before finishing",async()=>{
  const f=recoveryFixture();
@@ -226,5 +227,53 @@ test("stale reconciliation retains locks on mismatched operation, scope or produ
   await assert.rejects(f.run(),e=>e.code===code);
   assert.equal(f.finished.length,0);
   assert.equal(f.writes.length,0);
+ }
+});
+
+test("authorization response uncertainty is recorded before sending the authority request",()=>{
+ const source=read("src/lib/master-api.ts");
+ const body=source.slice(source.indexOf("export async function masterExecuteDeployment"));
+ assert.ok(body.indexOf('lease.authorizationAttempted=true')<body.indexOf('await masterRequest("/api/v1/deployer"'));
+});
+test("update and rollback commit attempts never send a contradictory failure receipt",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const update=source.slice(source.indexOf("let basePatchResult:any=null"),source.indexOf("const parsed=await readBasePackage(release);",source.indexOf("let basePatchResult:any=null")));
+ const rollback=source.slice(source.indexOf("export async function rollbackCustomerUpdate"),source.indexOf("type OperationProgress"));
+ assert.ok(update.indexOf("localCommitAttempted=true")<update.indexOf('.from("orbitfs_installations").update(patch)'));
+ assert.ok(rollback.indexOf("rollbackCommitAttempted=true")<rollback.indexOf('.from("orbitfs_installations").update(patch)'));
+ assert.match(update,/if\(localCommitAttempted\|\|locallyCommitted\).*completionReconciliationRequired:true/);
+ assert.match(rollback,/if\(rollbackCommitAttempted\).*completionReconciliationRequired:true/);
+ assert.match(source,/error\?\.orbitfsFailureReported===true\|\|error\?\.completionReconciliationRequired===true/);
+ assert.match(update,/id:currentExecutionLease\(\)!\.operationId/);
+ assert.match(rollback,/id:currentExecutionLease\(\)!\.operationId/);
+});
+test("lost completion response is repaired with idempotent history and exact receipt, never redeployment",async()=>{
+ for(const rollback of [false,true]){
+  const f=recoveryFixture({replay:true,rollback});
+  const result=await f.run();
+  assert.equal(result.operation.state,"completed");
+  assert.equal(f.reads.length,4);
+  assert.equal(f.historyWrites.length,1);
+  assert.equal(f.historyWrites[0].id,"11111111-1111-4111-8111-111111111111");
+  assert.equal(f.historyWrites[0].release_type,"update");
+  assert.equal(f.reports.length,1);
+  assert.equal(f.reports[0].action,rollback?"rollback":"update");
+  assert.equal(f.reports[0].componentState.mcp.version,rollback?"1.0.0":"2.0.0");
+  assert.equal(f.finished.length,1);
+ }
+});
+test("receipt replay refuses uncertain or mismatched committed metadata",async()=>{
+ for(const change of [
+  x=>{x.update.sha256="wrong";},
+  x=>{x.update.receiptRecoveryVersion=0;},
+  x=>{x.update.operationId="wrong";},
+  x=>{x.production.prj_engine="unknown";},
+  x=>{x.update.componentVersions={};},
+  x=>{x.setHistory({id:"wrong"});}
+ ]){
+  const f=recoveryFixture({replay:true,change});
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);
+  assert.equal(f.reports.length,0);
  }
 });
