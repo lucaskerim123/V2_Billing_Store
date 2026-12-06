@@ -1,13 +1,12 @@
 import {httpError,loadInstallation,requireOrbitUser,requireSystem,supabaseApi,vercelApi,event} from "@/lib/orbitfs-deployment";
 import {clearPanelRegistration} from "@/lib/orbitfs-lifecycle";
-import {masterInstallationLifecycle,masterReleases} from "@/lib/master-api";
+import {masterInstallationLifecycle,masterReleases,masterRequest} from "@/lib/master-api";
 import {customerReleaseChannels} from "@/lib/orbitfs-release-channels";
 import {licenseDb} from "@/lib/license-api";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
-import {expireStaleBaseOperations} from "@/lib/orbitfs-base-operations";
+import {baseIdempotencyKey,runTrackedLifecycleMutation} from "@/lib/orbitfs-base-operations";
 import {isCanonicalLicenseUsable} from "@/lib/license-status";
 
-const ACTIVE_STATES=["requested","authorising","validated","deploying","migrating","verifying","promoting"];
 
 function latestPublishedBase(rows:any,channel:string){
   const releases=(Array.isArray(rows?.releases)?rows.releases:Array.isArray(rows)?rows:[])
@@ -75,11 +74,17 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const release=latestPublishedBase(rows,channel);
     if(!release?.id)throw Object.assign(new Error(`No approved published Base release is available in ${channel}`),{status:404,code:"PUBLISHED_BASE_NOT_FOUND"});
 
-    await expireStaleBaseOperations(String(install.id));
-    const active=await licenseDb().from("orbitfs_deployment_operations").select("id,action,state,heartbeat_at").eq("installation_id",install.id).in("state",ACTIVE_STATES).order("created_at",{ascending:false}).limit(1).maybeSingle();
-    if(active.error)throw active.error;
-    if(active.data)throw Object.assign(new Error(`A Base lifecycle operation is already ${String(active.data.state).replaceAll("_"," ")}. Wait for it to finish before forcing a reinstall.`),{status:409,code:"OPERATION_IN_PROGRESS",operationId:active.data.id,retryable:true});
-
+    const requestBody=await req.json().catch(()=>({}));
+    const jobId=baseIdempotencyKey(req,requestBody,true);
+    if(!install.database_initialized_at||!install.release_id||!install.vercel_project_id||!install.vercel_deployment_id||install.metadata?.pendingBaseForceReinstall)throw Object.assign(new Error("A registered, initialized Base installation with no pending reinstall is required."),{status:409,code:"BASE_REINSTALL_STATE_INVALID"});
+    const currentResult=await masterRequest("/api/v1/releases/"+encodeURIComponent(String(install.release_id)),{method:"GET",cache:"no-store"},"deployer");
+    const currentRelease=currentResult?.release||currentResult;
+    const schemaHash=(row:any)=>String(row?.manifest?.databaseSchemaSha256||row?.manifest?.releaseInfo?.databaseSchemaSha256||"").toLowerCase();
+    const schemaVersion=(row:any)=>String(row?.manifest?.databaseSchemaVersion||row?.manifest?.releaseInfo?.databaseSchemaVersion||"");
+    if(!/^[a-f0-9]{64}$/.test(schemaHash(currentRelease))||schemaHash(currentRelease)!==schemaHash(release)||schemaVersion(release)!==String(install.schema_version||""))throw Object.assign(new Error("The latest Base package does not match the initialized database snapshot. Apply the compatible System Update before force reinstalling; no resources were removed."),{status:409,code:"BASE_REINSTALL_SCHEMA_MISMATCH"});
+    const result=await runTrackedLifecycleMutation({install,action:"base_reinstall",jobId,options:{removeDatabase:false,removeStorage:false,releaseLicense:true,targetReleaseId:String(release.id)},execute:async fresh=>{
+    install=fresh;
+    if(install.metadata?.pendingBaseForceReinstall||String(install.release_id)!==String(currentRelease.id))throw Object.assign(new Error("Installation changed after the reinstall was requested."),{status:409,code:"BASE_REINSTALL_STATE_INVALID"});
     const previousProjectId=String(install.vercel_project_id||"").trim()||null;
     const previousKeyHint=String(bindingResult.data.license_key_last4||"").trim()?`••••${String(bindingResult.data.license_key_last4).trim()}`:null;
 
@@ -150,11 +155,16 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       await clearRuntimeLicence(install);
 
       if(previousProjectId){
+        const project=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(previousProjectId)}`);
+        if(String(project?.id||"")!==previousProjectId)throw Object.assign(new Error("Base project identity changed."),{status:409,code:"BASE_PROJECT_MISMATCH"});
         try{
           await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(previousProjectId)}`,{method:"DELETE"});
         }catch(error:any){
           if(Number(error?.status)!==404)throw error;
         }
+        let removed=false;
+        try{await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(previousProjectId)}`);}catch(error:any){if(Number(error?.status)!==404)throw error;removed=true;}
+        if(!removed)throw Object.assign(new Error("Base project deletion has not been confirmed."),{status:409,code:"PROVIDER_RECONCILIATION_REQUIRED"});
       }
 
       install=await clearPanelRegistration(install,`Force Base reinstall removed the current Base Vercel project. Licence activation was released. Rotate the licence key before Base ${release.version} is reinstalled.`);
@@ -170,7 +180,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         ...(waitingMetadata.lastBaseForceReinstall&&typeof waitingMetadata.lastBaseForceReinstall==="object"?waitingMetadata.lastBaseForceReinstall:metadata.lastBaseForceReinstall),
         status:"waiting_license_rotation",
       };
-      const waitingUpdate=await licenseDb().from("orbitfs_installations").update({metadata:waitingMetadata,updated_at:new Date().toISOString()}).eq("id",install.id).select().single();
+      const waitingUpdate=await licenseDb().from("orbitfs_installations").update({metadata:waitingMetadata,release_id:String(release.id),release_version:String(release.version),release_sha256:String(release.checksum||release.sha256||""),release_source_commit:release.source_sha||release.source_commit||release.manifest?.sourceCommit,release_channel:channel,updated_at:new Date().toISOString()}).eq("id",install.id).select().single();
       if(waitingUpdate.error)throw waitingUpdate.error;
       install=waitingUpdate.data;
 
@@ -185,7 +195,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         targetReleaseId:String(release.id),
         targetVersion:String(release.version),
         channel,
-        result:{previousProjectId,activationReleased:true,runtimeLicenceCleared:true},
+        result:{previousProjectId,activationReleased:true,runtimeLicenceCleared:true,baseProjectRemoved:true},
       });
 
       await event(install,"base.force_reinstall.waiting_license","warning",`Base project removed and licence activation released. Rotate the licence key, then continue the reinstall. The replacement key is entered inside the deployed Base.`,{
@@ -196,7 +206,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         licenseId:authorityLicenseId,
       });
 
-      return Response.json({
+      return {
         ok:true,
         forceReinstall:true,
         requiresLicenseRotation:true,
@@ -204,7 +214,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         targetRelease:{id:String(release.id),version:String(release.version),channel},
         installation:install,
         message:`Base was removed and the licence was released. Rotate your licence key, then continue the reinstall from Base Deployment. Enter the new key only after the new Base site is live.`,
-      },{headers:{"cache-control":"no-store"}});
+      };
     }catch(error:any){
       const message=error?.message||"Base force reinstall failed";
       const failedMetadata=install?.metadata&&typeof install.metadata==="object"?{...install.metadata}:{};
@@ -228,5 +238,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       }).catch(()=>{});
       throw error;
     }
+    }});
+    return Response.json(result,{headers:{"cache-control":"no-store"}});
   }catch(error){return httpError(error)}
 }
