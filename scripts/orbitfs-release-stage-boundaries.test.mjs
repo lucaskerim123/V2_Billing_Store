@@ -582,6 +582,7 @@ function domainRecoveryFixture(change){
  return recoveryFixture({change:x=>{
   const {authority,local,install}=x;
   local.action="lifecycle";local.detail.authorityClaim.kind="lifecycle";local.detail.lifecycleAction="domain";
+  local.vercel_project_id=install.vercel_project_id;local.vercel_deployment_id=install.vercel_deployment_id;
   local.detail.options={domainAction:"save",domainMode:"vercel",domainName:"chosen.vercel.app",releaseLicense:false};
   authority.operation_kind="lifecycle";authority.authorization={lifecycleAction:"domain",releaseLicense:false};
   const panel={mode:"vercel",domain_name:"chosen.vercel.app",verified:true,effective_url:"https://chosen.vercel.app",generated_domain:"base.vercel.app",project_id:"prj_base",deployment_id:"dpl_base",updated_at:authority.heartbeat_at};
@@ -695,4 +696,31 @@ test("missing domain receipt cannot authorize another provider change or unknown
  assert.equal(f.reports.length,0);
  assert.equal(f.finished.length,0);
  assert.equal(f.mirrorWrites.length,0);
+});
+
+
+test("unreported custom domain recovers a pending routing selection only through its verified generated fallback",async()=>{
+ const f=domainRecoveryFixture((x,receipt,panel)=>{
+  x.authority.reported_phase=null;x.setLifecycleReceipt(null);
+  x.local.detail.options={domainAction:"save",domainMode:"custom",domainName:"customer.example.test",releaseLicense:false};
+  x.setDomainAuthority({...panel,mode:"generated",domain_name:null,effective_url:"https://base.vercel.app"});
+  x.setDomainEntries([{name:"customer.example.test",verified:false}]);x.setDomainConfig({misconfigured:true});
+ });
+ await f.run();
+ assert.equal(f.reports[0].panel_domain.verified,false);
+ assert.equal(f.mirrorWrites[0].production_url,"https://base.vercel.app");
+});
+test("domain replay refuses a changed local deployment identity and missing custom DNS evidence",async()=>{
+ for(const change of [
+  x=>{x.local.vercel_deployment_id="wrong";},
+  x=>{x.local.detail.options={domainAction:"save",domainMode:"custom",domainName:"customer.example.test",releaseLicense:false};x.setDomainEntries([{name:"customer.example.test",verified:true}]);x.setDomainConfig(null);}
+ ]){
+  const f=domainRecoveryFixture((x,receipt,panel)=>{
+   x.authority.reported_phase=null;x.setLifecycleReceipt(null);
+   x.setDomainAuthority({...panel,mode:"generated",domain_name:null,effective_url:"https://base.vercel.app"});
+   change(x);
+  });
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.reports.length,0);assert.equal(f.finished.length,0);
+ }
 });
