@@ -126,6 +126,7 @@ export type MasterDeploymentComponentPlan={
   skippedComponents:string[];
   targetComponentVersions?:Record<string,string>;
   providerTargetReceiptVersion?:number;
+  rollbackTargetSnapshot?:Record<string,{projectId:string;deploymentId:string}>;
   installedInventorySnapshot?:Record<string,unknown>;
 };
 export type MasterDeploymentResult={
