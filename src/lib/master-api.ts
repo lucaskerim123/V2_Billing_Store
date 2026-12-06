@@ -140,7 +140,7 @@ function operationKind(input:any){
   return input.action==="lifecycle"?"lifecycle":input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
 }
 async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish",extra:Record<string,unknown>={}){
-  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,...extra})},"deployer");
+  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,lifecycleAction:lease.lifecycleAction,...extra})},"deployer");
   if(result?.ok!==true||String(result?.operation?.operation_id||"")!==lease.operationId||String(result?.operation?.installation_id||"")!==lease.installationId||String(result?.operation?.license_id||"")!==lease.licenseId)throw Object.assign(new Error("License Manager did not confirm exact operation ownership."),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
   return result.operation;
 }
@@ -150,7 +150,7 @@ export async function claimExecutionLease(input:any){
   const installationId=String(input.installationId||""),licenseId=String(input.licenseId||""),releaseId=String(input.releaseId||""),kind=operationKind(input);
   if(!licenseId||(!releaseId&&kind!=="lifecycle")||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   if(!lease.acquired){
-    lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;
+    lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;lease.lifecycleAction=input.lifecycleAction;
     await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind});
     lease.acquisitionAttempted=true;
     try{await operationRequest(lease,"acquire");}
@@ -208,17 +208,24 @@ export async function masterInstallationPanelDomain(installationId:string,licens
   if(licenseId)qs.set("license_id",String(licenseId).trim());
   return masterRequest(`/api/v1/installations/domain?${qs.toString()}`,{method:"GET",cache:"no-store"},"deployer");
 }
-export async function masterAuthorizeInstallationPanelDomain(input:any){
-  return masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action:"authorize"})},"deployer");
+async function domainOperationRequest(input:any,action:"authorize"|"record"){
+  const lease=currentExecutionLease();
+  if(!lease?.acquired||lease.kind!=="lifecycle"||lease.lifecycleAction!=="domain"||lease.installationId!==String(input.installation_id||"")||lease.licenseId!==String(input.license_id||""))throw Object.assign(new Error("Domain changes require the exact installation operation."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
+  if(action==="authorize")lease.authorizationAttempted=true;
+  const result=await masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action,operationId:lease.operationId})},"deployer");
+  if(result?.ok!==true||result.operationId!==lease.operationId||result.installation_id!==lease.installationId||String(result.license_id)!==lease.licenseId||(action==="authorize"&&result.authorized!==true))throw Object.assign(new Error("License Manager did not confirm the domain operation."),{status:503,code:"DOMAIN_OPERATION_UNVERIFIED"});
+  if(action==="authorize")lease.authorized=true;
+  else lease.reported=true;
+  return result;
 }
-export async function masterRecordInstallationPanelDomain(input:any){
-  return masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action:"record"})},"deployer");
-}
+export async function masterAuthorizeInstallationPanelDomain(input:any){return domainOperationRequest(input,"authorize");}
+export async function masterRecordInstallationPanelDomain(input:any){return domainOperationRequest(input,"record");}
 
 export async function masterInstallationLifecycle(input:any){
   const lease=currentExecutionLease();
   const mutation=!["plan","status"].includes(String(input.phase||"plan"));
   if(lease&&mutation&&(!lease.acquired||lease.kind!=="lifecycle"||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")))throw Object.assign(new Error("Lifecycle request differs from the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  if(lease&&mutation&&input.phase==="authorize")lease.authorizationAttempted=true;
   const result=await masterRequest("/api/v1/installations/lifecycle",{method:"POST",body:JSON.stringify({...input,...(lease&&mutation?{operationId:lease.operationId}:{})})},"deployer");
   if(lease&&mutation){
     if(result?.ok!==true||result.operationId!==lease.operationId||result.action!==input.action||result.phase!==input.phase||(input.phase==="authorize"&&result.authorized!==true))throw Object.assign(new Error("Lifecycle authority receipt was not confirmed."),{status:503,code:"LIFECYCLE_RECEIPT_UNVERIFIED"});
