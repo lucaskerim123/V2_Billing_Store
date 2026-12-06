@@ -176,7 +176,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const production={prj_base:"dpl_base",prj_engine:"dpl_engine"};
  const finished=[],writes=[],reads=[],reports=[],historyWrites=[]; let historyRow=null,activeLease=null;
  const candidates=[],providerDeployments={};
- let paginationNext=null;
+ let paginationNext=null,observedInventory=null;
  if(interrupted){
   authority.reported_phase="failed";
   receipt.phase="failed";
@@ -188,7 +188,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
   const candidate={id:"dpl_candidate",uid:"dpl_candidate",projectId,target:"production",readyState:"ERROR",meta:{orbitfsOperationId:operationId,orbitfsInstallationId:installationId,orbitfsReleaseId:releaseId}};
   candidates.push(candidate);providerDeployments[candidate.id]=candidate;
  }
- change?.({authority,receipt,update,install,production,local,candidates,providerDeployments,setPagination:value=>{paginationNext=value;},setHistory:value=>{historyRow=value;}});
+ change?.({authority,receipt,update,install,production,local,candidates,providerDeployments,setPagination:value=>{paginationNext=value;},setHistory:value=>{historyRow=value;},setObservedInventory:value=>{observedInventory=value;}});
  function builder(){
   let patch;
   const q={select:()=>q,eq:()=>q,in:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch){writes.push(patch);return {data:{...local,...patch}};}return {data:local};}};
@@ -197,6 +197,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const dependencies={
   "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
   "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
+  "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory},
   "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt:replay?null:receipt}),masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
@@ -451,4 +452,49 @@ test("rollback recovery refuses a different predecessor than the authoritative s
  const invalid=recoveryFixture({rollback:true,change:x=>{pin(x);x.authority.authorization.rollbackTargetSnapshot.engine.deploymentId="other";}});
  await assert.rejects(invalid.run(),e=>e.code==="PROVIDER_RECEIPT_REQUIRED");
  assert.equal(invalid.finished.length,0);
+});
+
+
+function restoredCombinedFixture(change){
+ return recoveryFixture({interrupted:true,components:["base","mcp"],change:x=>{
+  const {authority,local,candidates,providerDeployments}=x;
+  const inventory={base:true,baseProjectId:"prj_base",baseDeploymentId:"dpl_base",engineHost:true,engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",addons:["mcp"],componentVersions:{base:"1.0.0",mcp:"1.0.0"}};
+  authority.authorization.providerTargetReceiptVersion=1;
+  authority.authorization.installedInventorySnapshot=inventory;
+  x.setObservedInventory(structuredClone(inventory));
+  const baseCandidate=candidates[0];
+  baseCandidate.readyState="READY";
+  local.detail.basePatchPhase="promoted";
+  local.detail.basePatchDeploymentId=baseCandidate.id;
+  local.result={recovery:{base:{ok:true,restoredDeploymentId:"dpl_base"},engine:{ok:false,reconciliationRequired:true}}};
+  const engineCandidate={...baseCandidate,id:"dpl_engine_candidate",uid:"dpl_engine_candidate",projectId:"prj_engine",readyState:"ERROR"};
+  candidates.push(engineCandidate);providerDeployments[engineCandidate.id]=engineCandidate;
+  local.detail.engineSubmission={...local.detail.basePatchSubmission,projectId:"prj_engine",previousDeploymentId:"dpl_engine"};
+  local.detail.enginePhase="building";
+  local.detail.engineDeploymentId=engineCandidate.id;
+  change?.(x);
+ }});
+}
+test("combined Update can settle only when all candidate states and restored prior inventory are verified",async()=>{
+ const f=restoredCombinedFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(result.operation.result.recoveredCandidates.length,2);
+ assert.equal(f.finished[0][2].providerState,"combined_prior_targets_ready");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.equal(f.reports.length,0);
+});
+test("combined recovery retains ownership for a live promotion, missing restoration receipt, or changed inventory",async()=>{
+ for(const change of [
+  x=>{x.production.prj_base="dpl_candidate";},
+  x=>{x.local.result.recovery.base.ok=false;},
+  x=>{x.providerDeployments.dpl_engine_candidate.readyState="BUILDING";},
+  x=>{x.setObservedInventory({...x.authority.authorization.installedInventorySnapshot,componentVersions:{base:"1.0.0",mcp:"9.0.0"}});},
+  x=>{x.local.detail.engineSubmission.releaseId="wrong";}
+ ]){
+  const f=restoredCombinedFixture(change);
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);
+  assert.equal(f.writes.length,0);
+ }
 });
