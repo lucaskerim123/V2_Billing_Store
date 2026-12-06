@@ -18,13 +18,14 @@ function inventory(rows,label){
 export function composeEngineSnapshot(previous,incoming,components){
  const before=inventory(previous,"Installed Engine");
  const after=inventory(incoming,"Release Engine");
- if(!Array.isArray(components)||!components.length||components.some(x=>!["engine-shared","mcp","apex","studio"].includes(x)))throw new Error("Invalid Engine execution scope");
+ if(!Array.isArray(components)||!components.length||new Set(components).size!==components.length||components.some(x=>!["engine-shared","mcp","apex","studio"].includes(x)))throw new Error("Invalid Engine execution scope");
  const selected=new Set(components.map(x=>x==="engine-shared"?"shared":x));
  for(const [path,row] of after){
   const prior=before.get(path);
   if(prior&&prior.component!==row.component)throw new Error("Engine file classification changed: "+path);
  }
  for(const component of selected){
+  if(![...before.values()].some(row=>row.component===component))throw new Error("The installed Engine source partition is missing: "+component+"; use the Inner Deployer to provision it first");
   if(![...after.values()].some(row=>row.component===component))throw new Error("Authorized Engine component has no complete snapshot: "+component);
  }
  if(!selected.has("shared")){
