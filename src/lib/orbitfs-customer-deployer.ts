@@ -1,4 +1,4 @@
-import {currentExecutionLease} from "@/lib/orbitfs-execution-context";
+import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
 import {composeBaseReleaseFiles} from "@/lib/base-update-patches.mjs";
@@ -742,6 +742,7 @@ async function restoreBasePatchDeployment(install:any,expectedCurrentId:string,t
   await verifyBasePatchDeployment(install,projectId,targetId);
   if(await basePatchProduction(install,projectId)!==expectedCurrentId)fail("Base production changed; reconcile before rollback",409,"BASE_PATCH_PRODUCTION_CHANGED");
   await requireSystem("rollback");
+  await markUpdateMutation();
   await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
   await verifyBasePatchPromotion(install,projectId,targetId);
   await ensureSelectedBaseVercelAliasOnDeployment(install,targetId);
@@ -1227,6 +1228,7 @@ async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:stri
   const hostUrl=await verifiedSelectedEngineHostUrl(install,host,projectId,String(production.project.name||""),currentId);
   if(!hostUrl)fail("Registered Engine domain could not be verified",409,"ENGINE_DOMAIN_UNVERIFIED");
   await requireSystem("rollback");
+  await markUpdateMutation();
   await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
   await verifyPromotedEngine(install,projectId,targetId);
   await rebindSelectedEngineVercelAlias(install,host,targetId,projectId);
@@ -1662,6 +1664,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     let localCommitAttempted=false;
     try{
       await progress?.("migrating",{releaseId:String(release.id),components});
+      await markUpdateMutation();
       if(releaseHasDatabasePackageContract(release)){
         let baseDatabaseResult:any=null;
         let engineDatabaseResult:any=null;
