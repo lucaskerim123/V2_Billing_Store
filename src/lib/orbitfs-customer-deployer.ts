@@ -1,7 +1,7 @@
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
-import {composeBaseReleaseFiles} from "@/lib/base-update-patches.mjs";
+import {composeBaseReleaseFiles,assertBasePatchSuccessor} from "@/lib/base-update-patches.mjs";
 import {gunzipSync} from "node:zlib";
 import {createHash,createHmac} from "node:crypto";
 import {composeEngineSnapshot,type EngineInventoryFile} from "@/lib/orbitfs-engine-snapshot.mjs";
@@ -748,9 +748,9 @@ async function restoreBasePatchDeployment(install:any,expectedCurrentId:string,t
   await ensureSelectedBaseVercelAliasOnDeployment(install,targetId);
   return await verifyBasePatchDeployment(install,projectId,targetId);
 }
-async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,patch:any,channel:string,progress?:OperationProgress){
+async function prepareBaseUpdatePatch(install:any,release:any,patch:any){
   const lease=currentExecutionLease();
-  if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==String(release.id)||!lease.executionComponents?.includes("base")||!progress)fail("Base patch requires the exact tracked and authorized operation",409,"OPERATION_CONTEXT_REQUIRED");
+  if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==String(release.id)||!lease.executionComponents?.includes("base"))fail("Base patch requires the exact tracked and authorized operation",409,"OPERATION_CONTEXT_REQUIRED");
   const projectId=String(install.vercel_project_id||""),previousDeploymentId=String(install.vercel_deployment_id||"");
   if(!projectId||!previousDeploymentId)fail("Existing Base deployment identity is missing",409,"BASE_PROJECT_NOT_FOUND");
   await verifyBasePatchDeployment(install,projectId,previousDeploymentId);
@@ -758,7 +758,10 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   const installedReleaseId=String(install.release_id||"").trim();
   if(!installedReleaseId)fail("Installed Base release identity is missing",409,"BASE_INSTALLATION_REQUIRED");
   const installedRelease=await exactRelease(installedReleaseId);
+  if(String(installedRelease.id)!==installedReleaseId||installedRelease.release_type!=="base"||String(installedRelease.version)!==String(install.release_version)||String(installedRelease.review_status)!=="approved")fail("Installed Base release does not match its approved baseline",409,"BASE_UPDATE_PATCH_BASELINE_MISMATCH");
   const current=await readCurrentBasePackageForRedeploy(installedRelease);
+  if(String(install.release_sha256||"").toLowerCase()!==current.artifactSha256.toLowerCase())fail("Installed Base artifact checksum differs from its approved baseline",409,"BASE_UPDATE_PATCH_BASELINE_MISMATCH");
+  let head={releaseId:installedReleaseId,version:String(installedRelease.version),sourceCommit:expectedSource(installedRelease)};
   const patchFiles=Array.isArray(patch?.files)&&patch.files.length?validateFiles(patch.files,"Base update patch"):[];
   const deletePaths=Array.isArray(patch?.deletePaths)?patch.deletePaths.map((value:any)=>String(value||"").replaceAll("\\","/").trim()).filter(Boolean):[];
   if(!patchFiles.length&&!deletePaths.length)fail("Base update patch contains no changes",422,"UPDATE_BASE_PATCH_EMPTY");
@@ -777,18 +780,28 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
     if(!priorId||seenPrior.has(priorId))fail("Base update patch history is invalid",409,"BASE_UPDATE_PATCH_CHAIN_INVALID");
     seenPrior.add(priorId);
     const priorRelease=await exactRelease(priorId);
-    if(priorRelease.release_type!=="update")fail("Base update history contains a non-Update release",409,"BASE_UPDATE_PATCH_CHAIN_INVALID");
+    if(String(priorRelease.id)!==priorId||priorRelease.release_type!=="update"||priorRelease.review_status!=="approved"||String(priorRelease.version)!==String(entry.version)||String(expectedSource(priorRelease))!==String(entry.sourceCommit||""))fail("Base update history does not match the approved release identity",409,"BASE_UPDATE_PATCH_CHAIN_INVALID");
     const priorArtifact=await readArtifact(priorRelease);
     const priorBundle:any=priorArtifact.root;
     if(priorBundle.format!=="orbitfs-update-bundle-v3"||!priorBundle.payloads?.panel)
       fail("Previous Base Update artifact is unavailable for reconstructing this installation",409,"BASE_UPDATE_PATCH_CHAIN_INVALID");
     const priorPatch=priorBundle.payloads.panel;
+    head=assertBasePatchSuccessor(head,priorPatch.baseSource,{releaseId:priorId,version:String(priorRelease.version)});
     const previousFiles=Array.isArray(priorPatch.files)&&priorPatch.files.length?validateFiles(priorPatch.files,"Previous Base update patch"):[];
     const previousDeletes=Array.isArray(priorPatch.deletePaths)?priorPatch.deletePaths.map((value:any)=>String(value||"").trim()):[];
     previousPatches.push({files:previousFiles,deletePaths:previousDeletes});
   }
+  if(seenPrior.has(String(release.id)))fail("This Base patch is already in the installed chain",409,"BASE_UPDATE_PATCH_ALREADY_APPLIED");
+  assertBasePatchSuccessor(head,patch?.baseSource,{releaseId:String(release.id),version:String(release.version)});
   const mergedFiles=composeBaseReleaseFiles(current.files,previousPatches,{files:patchFiles,deletePaths});
   validateDeployableBaseFiles(mergedFiles);
+  return {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths};
+}
+async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,patch:any,channel:string,progress?:OperationProgress,prepared?:Awaited<ReturnType<typeof prepareBaseUpdatePatch>>){
+  const lease=currentExecutionLease();
+  if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==String(release.id)||!lease.executionComponents?.includes("base")||!progress||!prepared)fail("Base patch requires the exact tracked and authorized preflight",409,"OPERATION_CONTEXT_REQUIRED");
+  const {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths}=prepared!;
+  if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed since patch preflight",409,"BASE_PATCH_PRODUCTION_CHANGED");
   await refreshBasePanelUrlEnv(install);
   const deploymentFiles=baseVercelDeploymentFiles(mergedFiles);
   const uploadedFiles=await uploadVercelDeploymentFiles(String(install.auth_user_id),deploymentFiles);
@@ -878,21 +891,21 @@ export async function verifiedInstalledInventory(install:any){
   const baseProjectId=String(install.vercel_project_id||"").trim(),baseDeploymentId=String(install.vercel_deployment_id||"").trim();
   if(!baseProjectId||!baseDeploymentId)fail("A registered Base project and deployment are required for updates",409,"BASE_INSTALLATION_REQUIRED");
   const base=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(baseDeploymentId));
-  if(String(base?.projectId||"")!==baseProjectId||String(base?.readyState||base?.state||"").toUpperCase()!=="READY")fail("The registered Base deployment is not ready in its recorded project",409,"BASE_INVENTORY_UNVERIFIED");
+  if(String(base?.id||base?.uid||"")!==baseDeploymentId||String(base?.projectId||"")!==baseProjectId||String(base?.readyState||base?.state||"").toUpperCase()!=="READY")fail("The registered Base deployment is not ready in its recorded project",409,"BASE_INVENTORY_UNVERIFIED");
   const baseProject=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(baseProjectId));
   if(String(baseProject?.id||"")!==baseProjectId||String(baseProject?.targets?.production?.id||baseProject?.targets?.production?.uid||"")!==baseDeploymentId)fail("The registered Base deployment is not the current provider production target",409,"BASE_PRODUCTION_CHANGED");
   const state=await selectedEngineHostState(install,true);
   const addons=await selectedInstalledAddons(install);
   const connection=install.metadata?.updaterConnection;
   const registeredProject=String(state?.projectId||"").trim(),registeredDeployment=String(state?.deploymentId||"").trim();
-  if(state?.pendingDeploymentId)fail("An Engine deployment is pending; reconcile before updating",409,"ENGINE_OPERATION_PENDING");
+  if(state?.pendingDeploymentId||state?.pendingReleaseId)fail("An Engine deployment or submission is pending; reconcile before updating",409,"ENGINE_OPERATION_PENDING");
   if(!registeredProject&&!registeredDeployment){
     if(addons.length||connection?.engineProjectId)fail("Engine inventory is inconsistent with the registered customer state",409,"ENGINE_INVENTORY_UNVERIFIED");
     return {base:true,baseProjectId,baseDeploymentId,engineHost:false,addons:[] as string[]};
   }
   if(!registeredProject||!registeredDeployment)fail("Engine project or deployment identity is incomplete",409,"ENGINE_INVENTORY_UNVERIFIED");
   const engine=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(registeredDeployment));
-  if(String(engine?.projectId||"")!==registeredProject||String(engine?.readyState||engine?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(engine,String(install.installation_id)))fail("The registered Engine deployment provenance or readiness could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
+  if(String(engine?.id||engine?.uid||"")!==registeredDeployment||String(engine?.projectId||"")!==registeredProject||String(engine?.readyState||engine?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(engine,String(install.installation_id)))fail("The registered Engine deployment provenance or readiness could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
   const production=await productionEngineDeployment(install,registeredProject);
   if(production.id!==registeredDeployment)fail("The registered Engine deployment is not the current provider production target",409,"ENGINE_PRODUCTION_CHANGED");
   return {base:true,baseProjectId,baseDeploymentId,engineHost:true,engineProjectId:registeredProject,engineDeploymentId:registeredDeployment,addons};
@@ -1632,6 +1645,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     if(!appliesEngine&&engine&&!skippedComponents.some(component=>component!=="base"))fail("Update contains an Engine payload without an Engine/addon target",422,"UPDATE_SCOPE_INVALID");
     if(engine)validateFiles((engine as Package).files,"Engine update payload");
 
+    // Validate the entire Base patch ancestry and reconstructed files before
+    // any customer migrations or provider mutations, including combined Updates.
+    const preparedBase=appliesBase?await prepareBaseUpdatePatch(install,release,panel):undefined;
     let verifiedEngineConnection:any=null;
     let preparedEngine:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>|null=null;
     if(appliesEngine){
@@ -1685,7 +1701,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       if(appliesBase&&panel){
         await event(install,"update.base.started","info","Updater is applying the authorized Base file patch to the existing Base project",{releaseId:release.id,releaseVersion:release.version});
         basePatchAttempted=true;
-        basePatchResult=await applyBaseUpdatePatch(install,release,bundle,panel,requestedChannel,progress);
+        basePatchResult=await applyBaseUpdatePatch(install,release,bundle,panel,requestedChannel,progress,preparedBase);
         await event(install,"update.base.completed","ok","Base file patch deployment completed",{releaseId:release.id,releaseVersion:release.version,deploymentId:basePatchResult.deploymentId,patchFileCount:basePatchResult.patchFileCount,deleteCount:basePatchResult.deleteCount});
       }
 
