@@ -43,7 +43,7 @@ export async function GET(req:Request){
     const localByInstallation=new Map<string,any>();
     for(const install of localRows.data||[]){
       const id=clean(install.installation_id);
-      if(id)localByInstallation.set(id,install);
+      if(id&&install.state!=="uninstalled")localByInstallation.set(id,install);
     }
 
     const authorityRows=(Array.isArray(authority?.installations)?authority.installations:[]).filter((row:any)=>String(row?.status||"").toLowerCase()===(releasedOnly?"released":"active"));
@@ -54,7 +54,8 @@ export async function GET(req:Request){
       const installationId=clean(remote.installation_id);
       if(!installationId)continue;
       seen.add(installationId);
-      const local=localByInstallation.get(installationId)||null;
+      // Released historical bindings must not inherit another active binding’s live infrastructure.
+      const local=releasedOnly?null:localByInstallation.get(installationId)||null;
       const authorityCustomer=customerByReference.get(clean(remote.customer_external_id).toLowerCase())||null;
       const customer=local?(customerByUser.get(clean(local.auth_user_id))||authorityCustomer):authorityCustomer;
       const metadata=local?.metadata&&typeof local.metadata==="object"?local.metadata:{};
@@ -137,6 +138,8 @@ export async function GET(req:Request){
         local_id:local.id,
         installation_id:installationId,
         license_id:null,
+        authority_status:"unlinked",
+        operation_active:null,
         customer:{
           id:customer?.id||null,
           auth_user_id:local.auth_user_id||null,
