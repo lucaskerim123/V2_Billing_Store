@@ -176,7 +176,8 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const production={prj_base:"dpl_base",prj_engine:"dpl_engine"};
  const finished=[],writes=[],reads=[],reports=[],historyWrites=[]; let historyRow=null,activeLease=null;
  const candidates=[],providerDeployments={};
- let paginationNext=null,observedInventory=null;
+ let paginationNext=null,observedInventory=null,lifecycleReceipt=null,domainAuthority=null,domainAlias=null,domainEntries=[],domainConfig=null,lifecycleJob=null;
+ const mirrorWrites=[];
  if(interrupted){
   authority.reported_phase="failed";
   receipt.phase="failed";
@@ -188,21 +189,25 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
   const candidate={id:"dpl_candidate",uid:"dpl_candidate",projectId,target:"production",readyState:"ERROR",meta:{orbitfsOperationId:operationId,orbitfsInstallationId:installationId,orbitfsReleaseId:releaseId}};
   candidates.push(candidate);providerDeployments[candidate.id]=candidate;
  }
- change?.({authority,receipt,update,install,production,local,candidates,providerDeployments,setPagination:value=>{paginationNext=value;},setHistory:value=>{historyRow=value;},setObservedInventory:value=>{observedInventory=value;}});
+ change?.({authority,receipt,update,install,production,local,candidates,providerDeployments,setPagination:value=>{paginationNext=value;},setHistory:value=>{historyRow=value;},setObservedInventory:value=>{observedInventory=value;},setLifecycleReceipt:value=>{lifecycleReceipt=value;},setDomainAuthority:value=>{domainAuthority=value;},setDomainAlias:value=>{domainAlias=value;},setDomainEntries:value=>{domainEntries=value;},setDomainConfig:value=>{domainConfig=value;},setLifecycleJob:value=>{lifecycleJob=value;}});
  function builder(){
   let patch;
   const q={select:()=>q,eq:()=>q,in:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch){writes.push(patch);return {data:{...local,...patch}};}return {data:local};}};
   return q;
  }
  const dependencies={
-  "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
+  "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table==="orbitfs_installations"){let patch;const q={select:()=>q,eq:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch)mirrorWrites.push(patch);return {data:{...install,...patch}};}};return q;}if(table==="orbitfs_lifecycle_jobs"){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:lifecycleJob})};return q;}if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
   "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
   "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory},
-  "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt:replay?null:receipt}),masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
+  "@/lib/orbitfs-lifecycle":{verifyPreservedLifecycleRecovery:async()=>{if(!lifecycleJob?.providerVerified)throw Object.assign(new Error("Provider state unknown"),{code:"PROVIDER_RECONCILIATION_REQUIRED"});}},
+  "@/lib/master-api":{masterRequest:async path=>path.startsWith("/api/v1/installations/domain?")?{ok:true,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority}:{ok:true,operation:authority,receipt:replay?null:receipt,lifecycleReceipt},masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
     if(path.startsWith("/v6/deployments?"))return {deployments:candidates,pagination:{next:paginationNext}};
     if(path.startsWith("/v13/deployments/"))return providerDeployments[id]||{id,projectId:id==="dpl_base"?"prj_base":"prj_engine",readyState:"READY"};
+    if(path.startsWith("/v4/aliases/"))return domainAlias;
+    if(path.startsWith("/v6/domains/"))return domainConfig;
+    if(path.endsWith("/domains"))return {domains:domainEntries};
     if(path.startsWith("/v9/projects/"))return {id,targets:{production:{id:production[id]}}};
     throw Error("unexpected provider request");
   }}
@@ -210,7 +215,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const exports={};
  const compiled=ts.transpileModule(read("src/lib/orbitfs-operation-recovery.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>{assert.ok(dependencies[name],name);return dependencies[name];},URLSearchParams});
- return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites};
+ return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites,mirrorWrites};
 }
 test("completed combined Update reconciliation verifies both current provider targets before finishing",async()=>{
  const f=recoveryFixture();
@@ -570,4 +575,60 @@ test("domain routing and health synchronization use exact current production and
  assert.match(deployment,/currentProjectId&&currentProjectId!==projectId/);
  assert.match(deployment,/preference\.verified&&selected/);
  assert.match(ui,/baseDomainState\?\.providerDrift===true/);
+});
+
+
+function domainRecoveryFixture(change){
+ return recoveryFixture({change:x=>{
+  const {authority,local,install}=x;
+  local.action="lifecycle";local.detail.authorityClaim.kind="lifecycle";local.detail.lifecycleAction="domain";
+  local.detail.options={domainAction:"save",domainMode:"vercel",domainName:"chosen.vercel.app",releaseLicense:false};
+  authority.operation_kind="lifecycle";authority.authorization={lifecycleAction:"domain",releaseLicense:false};
+  const panel={mode:"vercel",domain_name:"chosen.vercel.app",verified:true,effective_url:"https://chosen.vercel.app",generated_domain:"base.vercel.app",project_id:"prj_base",deployment_id:"dpl_base",updated_at:authority.heartbeat_at};
+  const receipt={operationId:local.id,action:"domain",installationId:install.installation_id,licenseId:authority.license_id,panelDomain:panel};
+  x.setLifecycleReceipt(receipt);x.setDomainAuthority({...panel});x.setDomainAlias({projectId:"prj_base",deploymentId:"dpl_base"});
+  install.updated_at=authority.heartbeat_at;
+  change?.(x,receipt,panel);
+ }});
+}
+test("completed domain receipt restores the Billing mirror without changing provider configuration",async()=>{
+ const f=domainRecoveryFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(f.finished[0][2].providerState,"lifecycle_verified");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.equal(f.mirrorWrites[0].production_url,"https://chosen.vercel.app");
+ assert.equal(f.mirrorWrites[0].metadata.baseDomain.domainName,"chosen.vercel.app");
+ assert.equal(f.reports.length,0);
+});
+test("domain recovery refuses changed authority, alias routing and unrelated receipt identity",async()=>{
+ for(const change of [
+  x=>x.setDomainAlias({projectId:"prj_other",deploymentId:"dpl_base"}),
+  x=>x.setDomainAlias({projectId:"prj_base",deploymentId:"dpl_other"}),
+  (x,receipt,panel)=>x.setDomainAuthority({...panel,domain_name:"other.vercel.app"}),
+  (x,receipt)=>{receipt.operationId="wrong";},
+  x=>{x.local.detail.options.domainName="wrong.vercel.app";}
+ ]){
+  const f=domainRecoveryFixture(change);
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);assert.equal(f.mirrorWrites.length,0);
+ }
+});
+test("verified externally restored promotion can reconcile without the dead executor's restoration receipt",async()=>{
+ const f=restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;x.local.detail.components=["base","mcp"];
+  x.local.result=null;
+ });
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(result.operation.result.recoveredCandidates.length,2);
+ assert.equal(f.finished.length,1);
+});
+test("an uncertain promoting request without a restoration receipt cannot be treated as restored",async()=>{
+ const f=restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;x.local.detail.components=["base","mcp"];
+  x.local.detail.basePatchPhase="promoting";x.local.result=null;
+ });
+ await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ assert.equal(f.finished.length,0);
 });
