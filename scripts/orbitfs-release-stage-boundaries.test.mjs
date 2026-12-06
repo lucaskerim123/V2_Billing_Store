@@ -145,3 +145,86 @@ test("Base patch rollback checks actual production, restores the recorded target
  assert.match(source,/expectedCurrentId!==String\(install\.vercel_deployment_id\|\|""\)/);
  assert.match(source,/restoreBasePatchDeployment\(install,expectedCurrentId,previousDeploymentId\)/);
 });
+
+test("tracked execution verifies exact production targets and records the affected provider identity",()=>{
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const verify=ledger.slice(ledger.indexOf("let verifiedTarget:"),ledger.indexOf("return {operation,installation,replayed:false};"));
+ assert.match(verify,/provider\?\.id\|\|provider\?\.uid/);
+ assert.match(verify,/project\?\.targets\?\.production\?\.id/);
+ assert.ok(verify.indexOf("project?.targets?.production?.id")<verify.indexOf('finishExecutionLease(lease,"completed"'));
+ assert.match(verify,/deploymentId:verifiedTarget\?\.deploymentId/);
+ assert.match(verify,/releaseId:lease\.releaseId/);
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ assert.match(source,/projectId:basePatchResult\?install\.vercel_project_id:verifiedEngineConnection\?\.engineProjectId/);
+ assert.match(source,/projectId:panelResult\?install\.vercel_project_id:install\.metadata\?\.updaterConnection\?\.engineProjectId/);
+});
+
+import ts from "typescript";
+import vm from "node:vm";
+
+function recoveryFixture({components=["base","mcp"],rollback=false,change}={}){
+ const operationId="11111111-1111-4111-8111-111111111111",licenseId="22222222-2222-4222-8222-222222222222";
+ const installationId="installation-1",releaseId="release-1";
+ const heartbeat=new Date(Date.now()-31*60*1000).toISOString();
+ const claim={operationId,licenseId,installationId,releaseId,kind:rollback?"update_rollback":"system_update"};
+ const local={id:operationId,state:"verifying",action:rollback?"update_rollback":"update",heartbeat_at:heartbeat,detail:{authorityClaim:claim}};
+ const authority={operation_id:operationId,license_id:licenseId,installation_id:installationId,operation_kind:claim.kind,release_id:releaseId,heartbeat_at:heartbeat,authorized_at:heartbeat,reported_phase:"completed",authorization:{executionComponents:[...components]}};
+ const base=components.includes("base");
+ const receipt={phase:"completed",action:rollback?"rollback":"update",release_id:releaseId,project_id:base?"prj_base":"prj_engine",deployment_id:base?"dpl_base":"dpl_engine",components:Object.fromEntries(components.map(c=>[c,{status:"installed"}]))};
+ const update={releaseId,operationId,rollbackOperationId:operationId,components:[...components],basePatchDeploymentId:"dpl_base",engineDeploymentId:"dpl_engine",restoredBaseDeploymentId:"dpl_base",restoredEngineDeploymentId:"dpl_engine"};
+ const install={id:"local-1",installation_id:installationId,auth_user_id:"customer-1",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",metadata:{[rollback?"rolledBackUpdate":"appliedUpdate"]:update,updaterConnection:{engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine"}}};
+ const production={prj_base:"dpl_base",prj_engine:"dpl_engine"};
+ const finished=[],writes=[],reads=[];
+ change?.({authority,receipt,update,install,production,local});
+ function builder(){
+  let patch;
+  const q={select:()=>q,eq:()=>q,in:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch){writes.push(patch);return {data:{...local,...patch}};}return {data:local};}};
+  return q;
+ }
+ const dependencies={
+  "@/lib/license-api":{licenseDb:()=>({from:()=>builder()})},
+  "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt}),finishExecutionLease:async(...args)=>{finished.push(args);}},
+  "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
+    const id=path.split("/").at(-1);
+    if(path.startsWith("/v13/deployments/"))return {id,projectId:id==="dpl_base"?"prj_base":"prj_engine",readyState:"READY"};
+    if(path.startsWith("/v9/projects/"))return {id,targets:{production:{id:production[id]}}};
+    throw Error("unexpected provider request");
+  }}
+ };
+ const exports={};
+ const compiled=ts.transpileModule(read("src/lib/orbitfs-operation-recovery.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ vm.runInNewContext(compiled,{exports,require:name=>{assert.ok(dependencies[name],name);return dependencies[name];},URLSearchParams});
+ return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat};
+}
+test("completed combined Update reconciliation verifies both current provider targets before finishing",async()=>{
+ const f=recoveryFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(f.reads.length,4);
+ assert.equal(f.finished.length,1);
+ assert.equal(f.finished[0][2].deploymentId,"dpl_base");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.equal(f.writes.length,1);
+});
+test("Engine-only Update and rollback reconcile against the Engine project instead of Base",async()=>{
+ for(const rollback of [false,true]){
+  const f=recoveryFixture({components:["mcp"],rollback});
+  await f.run();
+  assert.deepEqual(f.reads,["/v13/deployments/dpl_engine","/v9/projects/prj_engine"]);
+  assert.equal(f.finished[0][2].deploymentId,"dpl_engine");
+ }
+});
+test("stale reconciliation retains locks on mismatched operation, scope or production target",async()=>{
+ for(const [change,code] of [
+  [x=>{x.update.operationId="wrong";},"PROVIDER_RECEIPT_REQUIRED"],
+  [x=>{delete x.receipt.components.mcp;},"PROVIDER_RECEIPT_REQUIRED"],
+  [x=>{x.production.prj_engine="another-deployment";},"PROVIDER_RECONCILIATION_REQUIRED"],
+  [x=>{x.receipt.project_id="wrong";},"PROVIDER_RECEIPT_REQUIRED"],
+  [x=>{x.authority.reported_phase="failed";},"PROVIDER_RECONCILIATION_REQUIRED"]
+ ]){
+  const f=recoveryFixture({change});
+  await assert.rejects(f.run(),e=>e.code===code);
+  assert.equal(f.finished.length,0);
+  assert.equal(f.writes.length,0);
+ }
+});
