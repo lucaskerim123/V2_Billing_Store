@@ -177,7 +177,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const finished=[],writes=[],reads=[],reports=[],historyWrites=[]; let historyRow=null,activeLease=null;
  const candidates=[],providerDeployments={};
  let paginationNext=null,observedInventory=null,lifecycleReceipt=null,domainAuthority=null,domainAlias=null,domainEntries=[],domainConfig=null,lifecycleJob=null;
- const mirrorWrites=[];
+ const mirrorWrites=[],restorationClaims=[],restorations=[];
  if(interrupted){
   authority.reported_phase="failed";
   receipt.phase="failed";
@@ -198,9 +198,10 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const dependencies={
   "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table==="orbitfs_installations"){let patch;const q={select:()=>q,eq:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch)mirrorWrites.push(patch);return {data:{...install,...patch}};}};return q;}if(table==="orbitfs_lifecycle_jobs"){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:lifecycleJob})};return q;}if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
   "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
-  "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory},
+  "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory,prepareManualUpdateRestoration:async(installation,plan,authority)=>({restore:async()=>{assert.ok(restorationClaims.length);assert.equal(activeLease.recoveryToken,restorationClaims.at(-1).token);restorations.push(plan);}})},
   "@/lib/orbitfs-lifecycle":{verifyPreservedLifecycleRecovery:async()=>{if(!lifecycleJob?.providerVerified)throw Object.assign(new Error("Provider state unknown"),{code:"PROVIDER_RECONCILIATION_REQUIRED"});}},
-  "@/lib/master-api":{masterRequest:async path=>path.startsWith("/api/v1/installations/domain?")?{ok:true,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority}:{ok:true,operation:authority,receipt:replay?null:receipt,lifecycleReceipt},masterRecordInstallationPanelDomain:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.expectedHeartbeatAt,heartbeat);reports.push(input);activeLease.reported=true;domainAuthority={...domainAuthority,...input.panel_domain};return {ok:true,operationId,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority};},masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
+  "node:crypto":{randomUUID:()=>"33333333-3333-4333-8333-333333333333"},
+  "@/lib/master-api":{claimManualRestoration:async(lease,plan,expected)=>{assert.equal(expected,heartbeat);restorationClaims.push({token:lease.recoveryToken,plan});},masterRequest:async path=>path.startsWith("/api/v1/installations/domain?")?{ok:true,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority}:{ok:true,operation:authority,receipt:replay?null:receipt,lifecycleReceipt},masterRecordInstallationPanelDomain:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.expectedHeartbeatAt,heartbeat);reports.push(input);activeLease.reported=true;domainAuthority={...domainAuthority,...input.panel_domain};return {ok:true,operationId,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority};},masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
     if(path.startsWith("/v6/deployments?"))return {deployments:candidates,pagination:{next:paginationNext}};
@@ -215,7 +216,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const exports={};
  const compiled=ts.transpileModule(read("src/lib/orbitfs-operation-recovery.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>{assert.ok(dependencies[name],name);return dependencies[name];},URLSearchParams});
- return {run:()=>exports.reconcileOperation(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites,mirrorWrites};
+ return {run:()=>exports.reconcileOperation(install,operationId),restore:()=>exports.restoreInterruptedUpdate(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites,mirrorWrites,restorationClaims,restorations};
 }
 test("completed combined Update reconciliation verifies both current provider targets before finishing",async()=>{
  const f=recoveryFixture();
@@ -748,4 +749,44 @@ test("Engine alias rebind is idempotent and verifies the exact updated deploymen
   assert.equal(writes,initial==="dpl_new"?0:1);
   assert.equal(heartbeats,writes);
  }
+});
+
+
+function manualRestorationFixture(change){
+ return restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;x.local.detail.components=["base","mcp"];
+  x.local.detail.enginePhase="committed";
+  x.local.result=null;
+  x.providerDeployments.dpl_engine_candidate.readyState="READY";
+  change?.(x);
+ });
+}
+test("manual restoration claims exact stale authority before execution and verifies complete prior inventory",async()=>{
+ const f=manualRestorationFixture();
+ const result=await f.restore();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(f.restorationClaims.length,1);
+ assert.equal(f.restorations.length,1);
+ assert.equal(f.restorationClaims[0].plan.base.previousDeploymentId,"dpl_base");
+ assert.equal(f.restorationClaims[0].plan.engine.candidateDeploymentId,"dpl_engine_candidate");
+ assert.equal(f.finished[0][2].providerState,"manual_restoration_verified");
+ assert.equal(f.finished[0][0].recoveryToken,f.restorationClaims[0].token);
+});
+test("manual restoration rejects recent, completed, or mismatched original operations",async()=>{
+ for(const change of [
+  x=>{x.authority.heartbeat_at=new Date().toISOString();},
+  x=>{x.authority.reported_phase="completed";},
+  x=>{x.local.detail.basePatchSubmission.previousDeploymentId="other";},
+  x=>{x.local.detail.engineDeploymentId="";},
+  x=>{x.local.detail.updateDatabaseCompleted=false;}
+ ]){
+  const f=manualRestorationFixture(change);
+  await assert.rejects(f.restore(),e=>["PROVIDER_RECONCILIATION_REQUIRED","RECOVERY_PLAN_INVALID"].includes(e.code));
+  assert.equal(f.restorationClaims.length,0);assert.equal(f.restorations.length,0);
+ }
+});
+test("manual restoration retains authority if the restored inventory does not match",async()=>{
+ const f=manualRestorationFixture(x=>x.setObservedInventory({...x.authority.authorization.installedInventorySnapshot,componentVersions:{base:"99.0.0"}}));
+ await assert.rejects(f.restore(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ assert.equal(f.restorationClaims.length,1);assert.equal(f.finished.length,0);
 });
