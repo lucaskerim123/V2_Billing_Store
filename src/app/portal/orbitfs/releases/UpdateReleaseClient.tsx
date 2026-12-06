@@ -139,6 +139,21 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
   const baseBindings=(data?.bindings||[]).filter((value:any)=>value.license_product_key==="orbitfs_base"||value.components?.orbitfs_base||value.components?.orbitfs_panel);
   const binding=baseBindings.find((value:any)=>(data?.installations||[]).some((row:any)=>String(row.license_binding_id)===String(value.id)))||baseBindings[0]||null;
   const install=(data?.installations||[]).find((value:any)=>String(value.license_binding_id)===String(binding?.id))||null;
+  const [inventory,setInventory]=useState<any>(null);
+  const [inventoryIssue,setInventoryIssue]=useState("");
+  const [inventoryBusy,setInventoryBusy]=useState(false);
+  const refreshInventory=useCallback(async()=>{
+    setInventory(null);setInventoryIssue("");
+    if(!install?.id||!install?.vercel_deployment_id)return;
+    setInventoryBusy(true);
+    try{
+      const res=await fetch("/api/orbitfs/installations/"+encodeURIComponent(String(install.id))+"/inventory",{headers:await headers(),cache:"no-store"});
+      const result=await res.json().catch(()=>({}));
+      if(!res.ok)throw Error(result.error||result.message||"Provider inventory could not be verified.");
+      setInventory(result);
+    }catch(e:any){setInventoryIssue(e?.message||"Provider inventory unavailable.");}finally{setInventoryBusy(false);}
+  },[install?.id,install?.vercel_deployment_id,headers]);
+  useEffect(()=>{void refreshInventory()},[refreshInventory,install?.applied_update_id]);
   const settings=data?.settings||{};
   const allowedChannels:string[]=Array.isArray(settings.release_channels)&&settings.release_channels.length
     ?[...new Set<string>(settings.release_channels.map((value:unknown)=>String(value)))]:["stable"];
@@ -523,6 +538,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <div><small>VERCEL PROJECT</small><b>{install?.vercel_project_name||"Not connected"}</b></div>
         <div><small>CURRENT UPDATE</small><b>{appliedVersion?"v"+appliedVersion:"None installed"}</b></div>
       </div>
+      {hasBase&&<div className="orbitV5UpdateFacts"><div><small>VERIFIED INSTALLED COMPONENTS</small><b>{inventory?.installationId===install?.id?["Base",...(inventory.inventory.engineHost?["Engine"]:[]),...inventory.inventory.addons.map((name:string)=>name.toUpperCase())].join(" · "):inventoryBusy?"Checking provider…":"Not verified"}</b>{inventoryIssue&&<p className="orbitV5UpdateHint">{inventoryIssue}</p>}<button type="button" className="secondary" disabled={inventoryBusy||!!busy} onClick={()=>void refreshInventory()}>{inventoryBusy?"Checking…":"Verify installed components"}</button></div></div>}
       {hasBase&&!baseReady&&<p className="orbitV5UpdateHint">Your Base is not currently in a ready state. Review its control panel before updating.</p>}
       {!hasBase&&<Link className="buttonlink" href="/portal/orbitfs/base">Set up Base deployment →</Link>}
       <div className="orbitV5UpdateActions">
