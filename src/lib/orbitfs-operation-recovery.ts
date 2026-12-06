@@ -102,6 +102,14 @@ function completedUpdateTargets(install:any,operationId:string,local:any,claim:a
   targets.push({projectId:exact(connection.engineProjectId),deploymentId});
  }
  if(!targets.length||exact(receipt.project_id)!==targets[0].projectId||exact(receipt.deployment_id)!==targets[0].deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","The authoritative receipt does not match the recorded provider target.");
+ if(authority.authorization?.providerTargetReceiptVersion===1){
+  const inventory=authority.authorization.installedInventorySnapshot;
+  const groups=[...(scope.includes("base")?["base"]:[]),...(scope.some((component:string)=>component!=="base")?["engine"]:[])];
+  const reportedTargets=receipt.provider_targets;
+  if(!inventory||!reportedTargets||typeof reportedTargets!=="object"||Array.isArray(reportedTargets)||Object.keys(reportedTargets).length!==groups.length||groups.some((group,index)=>exact(reportedTargets[group]?.projectId)!==targets[index].projectId||exact(reportedTargets[group]?.deploymentId)!==targets[index].deploymentId||targets[index].projectId!==exact(group==="base"?inventory.baseProjectId:inventory.engineProjectId)||targets[index].deploymentId===exact(group==="base"?inventory.baseDeploymentId:inventory.engineDeploymentId)))fail("PROVIDER_RECEIPT_REQUIRED","The full provider target receipt differs from the exact authorized inventory.");
+ }
+ const versions=authority.authorization?.targetComponentVersions;
+ if(versions&&scope.some((component:string)=>receipt.components?.[component]?.version!==versions[component]||receipt.components?.[component]?.status!=="installed"))fail("PROVIDER_RECEIPT_REQUIRED","The completed component versions differ from their authorization.");
  return targets;
 }
 async function replayCommittedUpdate(install:any,operationId:string,local:any,claim:any,authority:any,lease:ExecutionLease){
@@ -117,7 +125,8 @@ async function replayCommittedUpdate(install:any,operationId:string,local:any,cl
  const engineId=engine?exact(rollback?update.restoredEngineDeploymentId:update.engineDeploymentId):null;
  const projectId=base?exact(install.vercel_project_id):exact(install.metadata?.updaterConnection?.engineProjectId);
  const deploymentId=base?baseId:engineId;
- const receipt={phase:"completed",action:rollback?"rollback":"update",release_id:claim.releaseId,project_id:projectId,deployment_id:deploymentId,components:componentState};
+ const providerTargets={...(base?{base:{projectId:exact(install.vercel_project_id),deploymentId:baseId}}:{}),...(engine?{engine:{projectId:exact(install.metadata?.updaterConnection?.engineProjectId),deploymentId:engineId}}:{})};
+ const receipt={phase:"completed",action:rollback?"rollback":"update",release_id:claim.releaseId,project_id:projectId,deployment_id:deploymentId,components:componentState,provider_targets:providerTargets};
  const targets=completedUpdateTargets(install,operationId,local,claim,authority,receipt);
  for(const target of targets)await verifyProductionDeployment(install,target.projectId,target.deploymentId);
  const readyAt=new Date(rollback?update.rolledBackAt:update.appliedAt);
@@ -131,7 +140,7 @@ async function replayCommittedUpdate(install:any,operationId:string,local:any,cl
  const {data:saved,error}=await licenseDb().from("orbitfs_installation_releases").select("*").eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
  if(error)throw error;
  if(!saved||Object.entries(history).some(([key,value])=>key==="components"?JSON.stringify([...(Array.isArray(saved[key])?saved[key]:[])].sort())!==JSON.stringify([...scope].sort()):key==="ready_at"?new Date(saved[key]).getTime()!==readyAt.getTime():exact(saved[key])!==exact(value)))fail("PROVIDER_RECEIPT_REQUIRED","The existing operation history does not match the committed Update.");
- const input={action:receipt.action,...(rollback?{rollbackScope:"update"}:{}),phase:"completed",releaseId:claim.releaseId,installationId:claim.installationId,userRef:install.auth_user_id,licenseId:claim.licenseId,channel:exact(update.channel),baseVersion:exact(install.release_version),productVersion:exact(install.release_version),previousVersion:rollback?exact(update.version):exact(install.release_version),deploymentId,deploymentUrl,projectId,projectName:base?install.vercel_project_name:install.metadata?.updaterConnection?.engineProjectName,componentState,components:componentState};
+ const input={action:receipt.action,...(rollback?{rollbackScope:"update"}:{}),phase:"completed",releaseId:claim.releaseId,installationId:claim.installationId,userRef:install.auth_user_id,licenseId:claim.licenseId,channel:exact(update.channel),baseVersion:exact(install.release_version),productVersion:exact(install.release_version),previousVersion:rollback?exact(update.version):exact(install.release_version),deploymentId,deploymentUrl,projectId,projectName:base?install.vercel_project_name:install.metadata?.updaterConnection?.engineProjectName,componentState,components:componentState,providerTargets};
  await withExecutionLease(lease,()=>masterExecuteDeployment(input));
  return receipt;
 }
