@@ -179,6 +179,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  let paginationNext=null;
  if(interrupted){
   authority.reported_phase="failed";
+  receipt.phase="failed";
   install.metadata.appliedUpdate=null;
   local.detail.updateDatabaseCompleted=true;
   const prefix=base?"basePatch":"engine";
@@ -357,4 +358,24 @@ test("combined or partially promoted updates are not automatically settled as fa
  const f=recoveryFixture({interrupted:true,components:["base","mcp"]});
  await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
  assert.equal(f.finished.length,0);
+});
+
+test("interrupted recovery verifies the known candidate directly and handles a missing failure receipt",async()=>{
+ const f=recoveryFixture({interrupted:true,components:["base"],change:x=>{x.authority.reported_phase=null;x.local.detail.basePatchDeploymentId="dpl_candidate";x.local.detail.basePatchPhase="building";x.candidates.length=0;}});
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.ok(!f.reads.some(path=>path.startsWith("/v6/deployments?")));
+ assert.equal(result.operation.result.recoveredCandidate.deploymentId,"dpl_candidate");
+});
+test("submission checkpoints precede provider calls and require completed migrations",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const base=source.slice(source.indexOf("async function applyBaseUpdatePatch"),source.indexOf("function expectedEngineProjectName"));
+ assert.ok(base.indexOf("basePatchSubmission:")>0&&base.indexOf("basePatchSubmission:")<base.indexOf('"/v13/deployments"'));
+ const engine=source.slice(source.indexOf("async function applyEngineUpdatePayload"),source.indexOf("async function rollbackEngineUpdatePayload"));
+ assert.ok(engine.indexOf('enginePhase:"submitting"')>0&&engine.indexOf('enginePhase:"submitting"')<engine.indexOf('"/v13/deployments"'));
+ assert.ok(engine.indexOf('enginePhase:"promoting"')<engine.indexOf('"/promote/"'));
+ const update=source.slice(source.indexOf("let basePatchResult:any=null"));
+ assert.ok(update.indexOf("updateDatabaseCompleted:true")>update.indexOf("await applyCustomerDatabaseMigrations"));
+ assert.ok(update.indexOf("updateDatabaseCompleted:true")<update.indexOf("await applyBaseUpdatePatch"));
 });
