@@ -171,7 +171,6 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string}>}){
     const state=domainState(install,authority,domains);
     const selected=state.mode==="custom"&&state.domainName?domains.find((item:any)=>normalizeHost(item?.name)===state.domainName):null;
     const dns=state.mode==="custom"&&state.domainName?await customDomainDns(install,state.domainName,selected).catch(()=>null):null;
-    await cacheAuthorityState(install,state);
     return Response.json({domain:state,dns,authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
   }catch(error){return httpError(error)}
 }
@@ -211,6 +210,8 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       const state=domainState(install,recorded,domains);
       if(state.mode!==mode||(mode!=="generated"&&state.domainName!==domain))throw Object.assign(new Error("License Manager did not retain the selected address."),{status:502,code:"BASE_DOMAIN_AUTHORITY_MISMATCH"});
       install=await cacheAuthorityState(install,state);
+      const saved=await licenseDb().from("orbitfs_installations").update({production_url:state.effectiveUrl,updated_at:new Date().toISOString()}).eq("id",install.id).eq("auth_user_id",install.auth_user_id).select().single();
+      if(saved.error)throw saved.error;install=saved.data;
       await event(install,"panel.domain_adopted","ok",`Imported existing Vercel project domain ${domain} into License Manager.`,{domain,mode});
       return {installation:install,response:{installation:install,domain:state,dns,authority:"orbitfs-license-master-v2"},status:200};
     }
