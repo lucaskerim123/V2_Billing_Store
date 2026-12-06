@@ -2,6 +2,7 @@ import {AsyncLocalStorage} from "node:async_hooks";
 
 export type ExecutionLease={
  operationId:string;
+ recoveryToken?:string;
  installationId:string;
  licenseId?:string;
  releaseId?:string;
