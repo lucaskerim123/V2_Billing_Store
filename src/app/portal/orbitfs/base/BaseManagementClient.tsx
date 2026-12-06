@@ -459,7 +459,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(!confirmed){askConfirm({title:"Force reinstall OrbitFS Base?",description:"This deletes only the current Base Vercel project and releases its licence activation. Supabase, database, storage, installation ID and linked runtime services are preserved. The flow then pauses so you can rotate the licence key before continuing.",confirmLabel:"Force reinstall",danger:true},()=>void forceReinstallBase(true));return}
     setBusy("force-base-reinstall");
     try{
-      const r=await fetch(`/api/orbitfs/installations/${install.id}/force-reinstall-base`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:"{}"});
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/force-reinstall-base`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:"{}"});
       const j=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(apiError(j,"Force Base reinstall failed."));
       const version=String(j?.targetRelease?.version||"published");
