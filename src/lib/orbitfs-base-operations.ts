@@ -53,7 +53,7 @@ async function activeOperation(installationId:string){
   return data||null;
 }
 async function patchOperation(id:string,patch:Record<string,unknown>){
-  const {data,error}=await licenseDb().from("orbitfs_deployment_operations").update({...patch,heartbeat_at:new Date().toISOString(),updated_at:new Date().toISOString()}).eq("id",id).in("state",[...ACTIVE_STATES]).select().single();
+  const {data,error}=await licenseDb().from("orbitfs_deployment_operations").update({...patch,heartbeat_at:new Date().toISOString(),updated_at:new Date().toISOString()}).eq("id",id).in("state",[...ACTIVE_STATES]).is("detail->>manualRecoveryClaimed",null).select().single();
   if(error)throw error;
   return data;
 }
