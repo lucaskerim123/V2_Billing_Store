@@ -124,6 +124,8 @@ export type MasterDeploymentComponentPlan={
   entitledComponents:string[];
   executionComponents:string[];
   skippedComponents:string[];
+  targetComponentVersions?:Record<string,string>;
+  installedInventorySnapshot?:Record<string,unknown>;
 };
 export type MasterDeploymentResult={
   ok?:boolean;
