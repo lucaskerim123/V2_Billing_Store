@@ -178,6 +178,8 @@ export async function masterExecuteDeployment(input:any):Promise<MasterDeploymen
   const phase=String(input.phase||"authorize"),lease=currentExecutionLease();
   if(lease&&phase==="authorize")await claimExecutionLease(input);
   if(lease&&(!lease.acquired||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")||lease.releaseId!==String(input.releaseId||"")||lease.kind!==operationKind(input)))throw Object.assign(new Error("Deployment request does not match the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
+  // An unconfirmed authorization response is not proof that authority was never granted.
+  if(lease&&phase==="authorize")lease.authorizationAttempted=true;
   const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...input,phase,...(lease?{operationId:lease.operationId}:{})})},"deployer") as MasterDeploymentResult;
   if(lease){
     if(phase==="authorize"){
