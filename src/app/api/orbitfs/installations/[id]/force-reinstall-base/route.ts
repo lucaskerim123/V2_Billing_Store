@@ -65,7 +65,8 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const bindingResult=await licenseDb().from("license_bindings").select("license_id,desired_state,remote_state,suspension_reason,license_key_last4").eq("id",String(install.license_binding_id||"")).eq("auth_user_id",String(user.id)).is("archived_at",null).maybeSingle();
     if(bindingResult.error)throw bindingResult.error;
     if(!bindingResult.data?.license_id)throw Object.assign(new Error("This installation is not linked to an authoritative Billing licence"),{status:409,code:"LICENSE_BINDING_REQUIRED"});
-    const authorityLicenseId=String(bindingResult.data.license_id);
+    const binding=bindingResult.data;
+    const authorityLicenseId=String(binding.license_id);
     if(!isCanonicalLicenseUsable(bindingResult.data)){
       throw Object.assign(new Error("The installation's Billing licence is not Active or Locked"),{status:403,code:"LICENSE_BINDING_INACTIVE"});
     }
@@ -86,7 +87,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     install=fresh;
     if(install.metadata?.pendingBaseForceReinstall||String(install.release_id)!==String(currentRelease.id))throw Object.assign(new Error("Installation changed after the reinstall was requested."),{status:409,code:"BASE_REINSTALL_STATE_INVALID"});
     const previousProjectId=String(install.vercel_project_id||"").trim()||null;
-    const previousKeyHint=String(bindingResult.data.license_key_last4||"").trim()?`••••${String(bindingResult.data.license_key_last4).trim()}`:null;
+    const previousKeyHint=String(binding.license_key_last4||"").trim()?`••••${String(binding.license_key_last4).trim()}`:null;
 
     const authorityStart=await masterInstallationLifecycle({
       action:"base_reinstall",
@@ -125,7 +126,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         channel:String(authorityState.channel||channel),
         previousProjectId,
         previousKeyHint,
-        previousKeyLast4:String(bindingResult.data.license_key_last4||"").trim()||null,
+        previousKeyLast4:String(binding.license_key_last4||"").trim()||null,
         licenseId:authorityLicenseId,
         rotationCompletedAt:null,
         lastError:null,
