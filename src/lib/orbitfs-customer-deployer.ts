@@ -993,6 +993,16 @@ async function rebindSelectedEngineVercelAlias(install:any,state:any,deploymentI
   if(String(state?.domainMode||"")!=="vercel")return;
   const domain=String(state?.domainName||"").trim().toLowerCase();
   if(!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/.test(domain))fail("Stored Engine Vercel address is invalid",409,"ENGINE_VERCEL_ALIAS_INVALID");
+  let existing:any=null;
+  try{existing=await vercelApi(String(install.auth_user_id),"/v4/aliases/"+encodeURIComponent(domain));}
+  catch(error:any){if(Number(error?.status)!==404)throw error;}
+  const existingProject=String(existing?.projectId||existing?.project?.id||existing?.deployment?.projectId||"").trim();
+  const existingDeployment=String(existing?.deploymentId||existing?.deployment?.id||"").trim();
+  if((existingProject&&existingProject!==projectId)||(existingDeployment&&existingDeployment!==deploymentId&&!existingProject)||(existing&&!existingDeployment&&!existingProject))fail("The selected Engine address belongs to another or unverified Vercel project",409,"ENGINE_VERCEL_ALIAS_UNAVAILABLE");
+  if(existingDeployment===deploymentId&&(!existingProject||existingProject===projectId))return;
+  const lease=currentExecutionLease();
+  if(!lease?.acquired||!lease.authorized)fail("Engine alias reassignment requires authoritative execution ownership",409,"OPERATION_CONTEXT_REQUIRED");
+  await heartbeatExecutionLease(lease!);
   await vercelApi(String(install.auth_user_id),"/v2/deployments/"+encodeURIComponent(deploymentId)+"/aliases",{method:"POST",body:JSON.stringify({alias:domain,redirect:null})});
   const alias=await vercelApi(String(install.auth_user_id),"/v4/aliases/"+encodeURIComponent(domain));
   const aliasDeploymentId=String(alias?.deploymentId||alias?.deployment?.id||"").trim();
