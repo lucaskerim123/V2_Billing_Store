@@ -108,6 +108,11 @@ function completedUpdateTargets(install:any,operationId:string,local:any,claim:a
   const reportedTargets=receipt.provider_targets;
   if(!inventory||!reportedTargets||typeof reportedTargets!=="object"||Array.isArray(reportedTargets)||Object.keys(reportedTargets).length!==groups.length||groups.some((group,index)=>exact(reportedTargets[group]?.projectId)!==targets[index].projectId||exact(reportedTargets[group]?.deploymentId)!==targets[index].deploymentId||targets[index].projectId!==exact(group==="base"?inventory.baseProjectId:inventory.engineProjectId)||targets[index].deploymentId===exact(group==="base"?inventory.baseDeploymentId:inventory.engineDeploymentId)))fail("PROVIDER_RECEIPT_REQUIRED","The full provider target receipt differs from the exact authorized inventory.");
  }
+ const predecessors=authority.authorization?.rollbackTargetSnapshot;
+ if(rollback&&predecessors){
+  const groups=[...(scope.includes("base")?["base"]:[]),...(scope.some((component:string)=>component!=="base")?["engine"]:[])];
+  if(Object.keys(predecessors).length!==groups.length||groups.some((group,index)=>exact(predecessors[group]?.projectId)!==targets[index].projectId||exact(predecessors[group]?.deploymentId)!==targets[index].deploymentId))fail("PROVIDER_RECEIPT_REQUIRED","The rollback result differs from its exact authorized predecessor.");
+ }
  const versions=authority.authorization?.targetComponentVersions;
  if(versions&&scope.some((component:string)=>receipt.components?.[component]?.version!==versions[component]||receipt.components?.[component]?.status!=="installed"))fail("PROVIDER_RECEIPT_REQUIRED","The completed component versions differ from their authorization.");
  return targets;
