@@ -24,7 +24,7 @@ type UpdateProgress={
 };
 type Stage=1|2|3|4|5;
 type UpdateMode="update"|"rollback";
-type ConfirmState={kind:"install"|"repair"|"rollback"|"reconcile"|"restore";title:string;description:string;confirmLabel:string;danger?:boolean}|null;
+type ConfirmState={kind:"install"|"repair"|"rollback"|"reconcile"|"restore";title:string;description:string;confirmLabel:string;danger?:boolean;operationId?:string;restorationPlan?:Record<string,unknown>}|null;
 const idOf=(release:Release|null|undefined)=>String(release?.id||release?.releaseId||"");
 const versionOf=(release:Release|null|undefined)=>String(release?.version||"");
 const dateLabel=(raw:unknown)=>{if(!raw)return "";const date=new Date(String(raw));return Number.isNaN(date.getTime())?"":date.toLocaleString()};
@@ -327,8 +327,8 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     }catch(e:any){setMessage(e?.message||"Operation remains locked.")}
     finally{setBusy("")}
   }
-  async function restoreInterruptedPromotion(confirmed=false){
-    const operationId=String(data?.activeOperation?.id||"");
+  async function restoreInterruptedPromotion(confirmed=false,confirmation?:ConfirmState){
+    const operationId=String(confirmed?confirmation?.operationId||"":data?.activeOperation?.id||"");
     if(!install?.id||!operationId||busy)return;
     setBusy("restore");setMessage("");
     try{
@@ -338,10 +338,10 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         const info=await response.json().catch(()=>({}));
         if(!response.ok||!info.restorationAvailable)throw Error(info.error||"No exact stale promotion is eligible for restoration.");
         const targets=Object.entries(info.restorationPlan||{}).map(([group,target]:[string,any])=>group+": "+String(target.previousDeploymentId)).join("; ");
-        setConfirmState({kind:"restore",title:"Restore previous production deployments?",description:"License Manager will fence the interrupted Update and authorize restoration only to the recorded predecessor deployments ("+targets+"). Existing customer data and completed migrations are preserved. No new deployment is built. Unverified or changed targets will remain locked.",confirmLabel:"Restore previous production",danger:true});
+        setConfirmState({kind:"restore",title:"Restore previous production deployments?",description:"License Manager will fence the interrupted Update and authorize restoration only to the recorded predecessor deployments ("+targets+"). Existing customer data and completed migrations are preserved. No new deployment is built. Unverified or changed targets will remain locked.",confirmLabel:"Restore previous production",danger:true,operationId,restorationPlan:info.restorationPlan});
         return;
       }
-      const response=await fetch(endpoint,{method:"POST",headers:{...(await headers()),"content-type":"application/json"},body:JSON.stringify({operationId,action:"restore",confirm:true,confirmRestoration:true})});
+      const response=await fetch(endpoint,{method:"POST",headers:{...(await headers()),"content-type":"application/json"},body:JSON.stringify({operationId,action:"restore",confirm:true,confirmRestoration:true,restorationPlan:confirmation?.restorationPlan})});
       const result=await response.json().catch(()=>({}));if(!response.ok)throw Error(result.error||"Restoration remains unresolved.");
       await load(true,false);setMessage("Previous production deployments restored and verified. The interrupted Update is recorded as failed.");
     }catch(error:any){setMessage(error?.message||"Restoration remains unresolved.");}
@@ -769,7 +769,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       if(kind==="repair")void repairAppliedUpdate(true);
       if(kind==="rollback")void rollback(true);
       if(kind==="reconcile")void reconcileInterruptedOperation(true);
-      if(kind==="restore")void restoreInterruptedPromotion(true);
+      if(kind==="restore")void restoreInterruptedPromotion(true,confirmState);
     }}
   />
   </main>;
