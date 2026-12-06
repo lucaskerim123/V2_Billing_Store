@@ -829,11 +829,13 @@ async function selectedInstalledAddons(install:any):Promise<string[]>{
   }
   return [...new Set(rows!.map(row=>String(row?.id||"").trim().toLowerCase()).filter(id=>["mcp","apex","studio"].includes(id)))];
 }
-async function verifiedInstalledInventory(install:any){
+export async function verifiedInstalledInventory(install:any){
   const baseProjectId=String(install.vercel_project_id||"").trim(),baseDeploymentId=String(install.vercel_deployment_id||"").trim();
   if(!baseProjectId||!baseDeploymentId)fail("A registered Base project and deployment are required for updates",409,"BASE_INSTALLATION_REQUIRED");
   const base=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(baseDeploymentId));
   if(String(base?.projectId||"")!==baseProjectId||String(base?.readyState||base?.state||"").toUpperCase()!=="READY")fail("The registered Base deployment is not ready in its recorded project",409,"BASE_INVENTORY_UNVERIFIED");
+  const baseProject=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(baseProjectId));
+  if(String(baseProject?.id||"")!==baseProjectId||String(baseProject?.targets?.production?.id||baseProject?.targets?.production?.uid||"")!==baseDeploymentId)fail("The registered Base deployment is not the current provider production target",409,"BASE_PRODUCTION_CHANGED");
   const state=await selectedEngineHostState(install,true);
   const addons=await selectedInstalledAddons(install);
   const connection=install.metadata?.updaterConnection;
@@ -846,6 +848,8 @@ async function verifiedInstalledInventory(install:any){
   if(!registeredProject||!registeredDeployment)fail("Engine project or deployment identity is incomplete",409,"ENGINE_INVENTORY_UNVERIFIED");
   const engine=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(registeredDeployment));
   if(String(engine?.projectId||"")!==registeredProject||String(engine?.readyState||engine?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(engine,String(install.installation_id)))fail("The registered Engine deployment provenance or readiness could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
+  const production=await productionEngineDeployment(install,registeredProject);
+  if(production.id!==registeredDeployment)fail("The registered Engine deployment is not the current provider production target",409,"ENGINE_PRODUCTION_CHANGED");
   return {base:true,baseProjectId,baseDeploymentId,engineHost:true,engineProjectId:registeredProject,engineDeploymentId:registeredDeployment,addons};
 }
 async function verifiedSelectedEngineHostUrl(install:any,state:any,projectId:string,projectName:string,deploymentId:string|null){
