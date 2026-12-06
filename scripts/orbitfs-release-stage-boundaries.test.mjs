@@ -200,7 +200,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
   "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
   "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory},
   "@/lib/orbitfs-lifecycle":{verifyPreservedLifecycleRecovery:async()=>{if(!lifecycleJob?.providerVerified)throw Object.assign(new Error("Provider state unknown"),{code:"PROVIDER_RECONCILIATION_REQUIRED"});}},
-  "@/lib/master-api":{masterRequest:async path=>path.startsWith("/api/v1/installations/domain?")?{ok:true,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority}:{ok:true,operation:authority,receipt:replay?null:receipt,lifecycleReceipt},masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
+  "@/lib/master-api":{masterRequest:async path=>path.startsWith("/api/v1/installations/domain?")?{ok:true,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority}:{ok:true,operation:authority,receipt:replay?null:receipt,lifecycleReceipt},masterRecordInstallationPanelDomain:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.expectedHeartbeatAt,heartbeat);reports.push(input);activeLease.reported=true;domainAuthority={...domainAuthority,...input.panel_domain};return {ok:true,operationId,installation_id:installationId,license_id:licenseId,panel_domain:domainAuthority};},masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
     if(path.startsWith("/v6/deployments?"))return {deployments:candidates,pagination:{next:paginationNext}};
@@ -670,4 +670,29 @@ test("lifecycle recovery rejects destructive, incomplete or unverified jobs",asy
   await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
   assert.equal(f.finished.length,0);assert.equal(f.writes.length,0);
  }
+});
+
+
+test("unreported domain changes recover only an already verified requested provider address",async()=>{
+ const f=domainRecoveryFixture((x,receipt,panel)=>{
+  x.authority.reported_phase=null;x.setLifecycleReceipt(null);
+  x.setDomainAuthority({...panel,mode:"generated",domain_name:null,effective_url:"https://base.vercel.app"});
+ });
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(f.reports.length,1);
+ assert.equal(f.reports[0].panel_domain.domain_name,"chosen.vercel.app");
+ assert.equal(f.mirrorWrites[0].production_url,"https://chosen.vercel.app");
+ assert.equal(f.finished[0][2].providerState,"lifecycle_verified");
+});
+test("missing domain receipt cannot authorize another provider change or unknown routing",async()=>{
+ const f=domainRecoveryFixture((x,receipt,panel)=>{
+  x.authority.reported_phase=null;x.setLifecycleReceipt(null);
+  x.setDomainAuthority({...panel,mode:"generated",domain_name:null,effective_url:"https://base.vercel.app"});
+  x.setDomainAlias({projectId:"prj_other",deploymentId:"dpl_other"});
+ });
+ await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+ assert.equal(f.reports.length,0);
+ assert.equal(f.finished.length,0);
+ assert.equal(f.mirrorWrites.length,0);
 });
