@@ -187,7 +187,7 @@ export async function runBaseLifecycleOperation(input:{
     const code=String(error?.code||"BASE_OPERATION_FAILED");
     const detail=String(error?.message||"Base lifecycle operation failed.");
     let settled=!lease.acquisitionAttempted;
-    if(lease.acquired&&!lease.authorized){
+    if(lease.acquired&&!lease.authorized&&!lease.authorizationAttempted){
       try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
     }
     try{
@@ -255,7 +255,7 @@ export async function runTrackedLifecycleMutation<T extends {installation:any}>(
   return result;
  }catch(error:any){
   let settled=!lease.acquisitionAttempted;
-  if(lease.acquired&&!lease.authorized){
+  if(lease.acquired&&!lease.authorized&&!lease.authorizationAttempted){
    try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
   }
   await patchOperation(String(operation.id),{...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),error_code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED",error_detail:String(error?.message||"Lifecycle failed"),result:{jobId,providerReconciliationRequired:!settled}}).catch(()=>{});
