@@ -223,7 +223,7 @@ export async function masterInstallationLifecycle(input:any){
   if(lease&&mutation){
     if(result?.ok!==true||result.operationId!==lease.operationId||result.action!==input.action||result.phase!==input.phase||(input.phase==="authorize"&&result.authorized!==true))throw Object.assign(new Error("Lifecycle authority receipt was not confirmed."),{status:503,code:"LIFECYCLE_RECEIPT_UNVERIFIED"});
     if(input.phase==="authorize")lease.authorized=true;
-    if(input.phase==="completed")lease.reported=true;
+    if(input.phase==="completed"||(input.action==="base_reinstall"&&input.phase==="waiting_license"))lease.reported=true;
   }
   return result;
 }
