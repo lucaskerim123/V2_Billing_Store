@@ -954,3 +954,22 @@ test("customer review is provider-scoped and interrupted recovery is available w
  assert.match(ledger,/notApplicable:lease\.notApplicable===true/);
  assert.match(inventory,/baseBaselineChannel:String\(release\.channel\)/);
 });
+
+test("released registry controls are separate from current installations and removal delegates to License Manager only",()=>{
+ const route=read("src/app/api/admin/orbitfs/installations/route.ts");
+ const ui=read("src/app/admin/orbitfs/installations/page.tsx");
+ const api=read("src/lib/master-api.ts");
+ assert.match(route,/masterInstallations\(100,!releasedOnly,releasedOnly\?"released":undefined\)/);
+ assert.match(route,/if\(!releasedOnly\)for\(const local of localRows\.data\|\|\[\]\)/);
+ assert.match(route,/authority_status:remote\.status/);
+ assert.match(route,/operation_active:remote\.operation_active/);
+ assert.match(route,/if\(action==="delete"/);
+ assert.match(route,/body\.confirmRemoval!==true/);
+ assert.match(route,/result\?\.historyRetained!==true/);
+ assert.match(route,/result\?\.infrastructureChanged!==false/);
+ assert.match(api,/qs\.set\("status",status\)/);
+ assert.match(ui,/scope==="released"/);
+ assert.match(ui,/confirmRemoval:true/);
+ assert.match(ui,/item\.operation_active===false/);
+ assert.doesNotMatch(route,/\.delete\(\)|\/v9\/projects|supabaseApi\(/);
+});
