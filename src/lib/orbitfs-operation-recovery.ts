@@ -383,20 +383,26 @@ function manualRestorationPlan(install:any,local:any,claim:any,authority:any):Re
  return promoted?plan:null;
 }
 /** Explicit customer-confirmed restoration; no new builds, migrations or resource deletion. */
-export async function restoreInterruptedUpdate(install:any,operationId:string){
+export async function restoreInterruptedUpdate(install:any,operationId:string,confirmedPlan?:unknown){
  const state=await inspectOperationRecovery(install,operationId);
  const {local,claim,authority,restorationPlan:plan}=state;
  if(!state.restorationAvailable||!plan)fail("PROVIDER_RECONCILIATION_REQUIRED","No exact stale partial promotion is available for manual restoration.");
+ const canonical=(value:any):unknown=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,item])=>[key,canonical(item)])):value;
+ if(confirmedPlan!==undefined&&JSON.stringify(canonical(confirmedPlan))!==JSON.stringify(canonical(plan)))fail("RECOVERY_PLAN_INVALID","The recovery plan changed. Review and confirm the exact new plan.");
  // Verify every candidate, predecessor and inventory checkpoint before claiming
  // or changing any customer infrastructure. The executor rechecks after fencing.
  const prepared=await prepareManualUpdateRestoration(install,plan,authority,local);
  const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,releaseId:claim.releaseId,kind:claim.kind,acquisitionAttempted:true,acquired:true,authorized:true,reported:false,notApplicable:false,providerMutationAttempted:true,recoveryToken:randomUUID(),executionComponents:authority.authorization.executionComponents};
  await claimManualRestoration(lease,plan,new Date(authority.heartbeat_at).toISOString());
+ const claimedAt=new Date().toISOString();
+ const {data:claimed,error:claimError}=await licenseDb().from("orbitfs_deployment_operations").update({detail:{...local.detail,manualRecoveryClaimed:true},heartbeat_at:claimedAt,updated_at:claimedAt}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
+ if(claimError)throw claimError;
+ if(!claimed)fail("OPERATION_STATE_CHANGED","The local operation changed during recovery claim; no provider mutation was performed.");
  await withExecutionLease(lease,()=>prepared.restore());
  if(!samePriorInventory(authority.authorization.installedInventorySnapshot,await verifiedInstalledInventory(install)))fail("PROVIDER_RECONCILIATION_REQUIRED","Restoration has not verified the entire prior inventory; ownership remains fenced.");
  await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"manual_restoration_verified"});
  const stamp=new Date().toISOString();
- const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:"failed",completed_at:stamp,updated_at:stamp,error_code:"OPERATION_RESTORED",error_detail:"Prior production restored and verified; no database migrations were reversed.",result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:"failed",providerReconciliationRequired:false,manualRestoration:plan,reconciledAt:stamp}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
+ const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:"failed",completed_at:stamp,updated_at:stamp,error_code:"OPERATION_RESTORED",error_detail:"Prior production restored and verified; no database migrations were reversed.",result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:"failed",providerReconciliationRequired:false,manualRestoration:plan,reconciledAt:stamp}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",claimedAt).select().maybeSingle();
  if(error)throw error;
  if(!operation)fail("OPERATION_STATE_CHANGED","Restoration is authoritative; reconcile the local terminal record.");
  return {operation,replayed:false};
