@@ -42,14 +42,14 @@ export async function reconcileOperation(install:any,operationId:string){
   if(!authority.authorized_at){
    // Provider execution was never authorized. The local and remote heartbeats
    // are stale, and finish still verifies ownership transactionally.
-   await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});
+   await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"},new Date(authority.heartbeat_at).toISOString());
    outcome="failed";
   }else{
    // Only the narrow exact completed Base receipt can be finalized here.
    // Unknown, partially committed or multi-component mutations retain locks.
    if(!receipt||receipt.phase!=="completed"||exact(receipt.release_id)!==exact(claim.releaseId)||exact(install.installation_id)!==claim.installationId||exact(install.release_id)!==exact(claim.releaseId)||exact(install.vercel_project_id)!==exact(receipt.project_id)||exact(install.vercel_deployment_id)!==exact(receipt.deployment_id))fail("PROVIDER_RECEIPT_REQUIRED","The installed Base and exact License Manager completion receipt do not match.");
    await verifyProductionDeployment(install,exact(receipt.project_id),exact(receipt.deployment_id));
-   await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"READY",deploymentId:exact(receipt.deployment_id)});
+   await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"READY",deploymentId:exact(receipt.deployment_id)},new Date(authority.heartbeat_at).toISOString());
    outcome="completed";
   }
  }
