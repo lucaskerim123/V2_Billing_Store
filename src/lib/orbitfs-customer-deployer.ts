@@ -1366,7 +1366,7 @@ export async function prepareManualUpdateRestoration(install:any,plan:Record<str
         await rebindSelectedEngineVercelAlias(install,liveHost,previousDeploymentId,projectId);
         await signedEngineHealth(install,hostUrl!,projectId);
         await heartbeatExecutionLease(lease);
-        if(hostId===candidateDeploymentId)await commitEngineInventory(install,candidateDeploymentId,{...checkpoint.previousHost,hostUrl,deploymentId:previousDeploymentId,deploymentUrl:normalizedHttpsOrigin("https://"+String(prior.url||"").replace(/^https?:\\/\\//,"")),state:"ready"},{...checkpoint.previousEngine,deploymentId:previousDeploymentId},components);
+        if(hostId===candidateDeploymentId)await commitEngineInventory(install,candidateDeploymentId,{...checkpoint.previousHost,hostUrl,deploymentId:previousDeploymentId,deploymentUrl:normalizedHttpsOrigin("https://"+String(prior.url||"").replace(/^https?:\/\//,"")),state:"ready"},{...checkpoint.previousEngine,deploymentId:previousDeploymentId},components);
         await writeEngineCheckpoint(install,operationId,{...checkpoint,phase:"rolled_back",rolledBackAt:new Date().toISOString(),rollbackOperationId:operationId});
       });
     }
