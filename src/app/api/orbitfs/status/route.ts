@@ -188,7 +188,7 @@ export async function GET(req:Request){
     const createdAt=Date.parse(String(row?.created_at||""));
     return Number.isFinite(createdAt)&&createdAt>=setupResetAt;
   };
-  const activeOperation=(operationRows.data||[]).filter(operationBelongsToCurrentSetup).find((row:any)=>["requested","authorising","validated","deploying","migrating","verifying","promoting"].includes(String(row.state||"")))||null;
+  const activeOperation=(operationRows.data||[]).find((row:any)=>["requested","authorising","validated","deploying","migrating","verifying","promoting"].includes(String(row.state||"")))||null;
   const settingsChannels=allowedChannels;
   const s=settings.data||{},authority=masterAvailability.authority||{};
   const maintenanceMode=authority.maintenance_mode===true;
