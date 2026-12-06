@@ -167,10 +167,10 @@ export async function claimExecutionLease(input:any){
 export async function heartbeatExecutionLease(lease:ExecutionLease){
   if(lease.acquired)await operationRequest(lease,"heartbeat");
 }
-export async function finishExecutionLease(lease:ExecutionLease,outcome:"completed"|"failed",result:{providerSettled:true;providerState:string;deploymentId?:string;databaseProjectRef?:string;databaseSchemaSha256?:string}){
+export async function finishExecutionLease(lease:ExecutionLease,outcome:"completed"|"failed",result:{providerSettled:true;providerState:string;deploymentId?:string;databaseProjectRef?:string;databaseSchemaSha256?:string},expectedHeartbeatAt?:string){
   if(!lease.acquired)return;
   if(outcome==="completed"&&!lease.reported&&!lease.notApplicable&&!(lease.databaseVerified&&lease.initialization&&result.providerState==="database_verified"&&result.databaseProjectRef===lease.initialization.databaseProjectRef&&result.databaseSchemaSha256===lease.initialization.databaseSchemaSha256))throw Object.assign(new Error("The authoritative completion receipt is missing."),{status:409,code:"TERMINAL_RECEIPT_REQUIRED"});
-  const operation=await operationRequest(lease,"finish",{outcome,result});
+  const operation=await operationRequest(lease,"finish",{outcome,result,...(expectedHeartbeatAt?{expectedHeartbeatAt}:{})});
   if(!operation?.finished_at||operation?.outcome!==outcome)throw Object.assign(new Error("License Manager did not confirm terminal execution ownership."),{status:503,code:"OPERATION_FINISH_UNVERIFIED"});
   lease.acquired=false;
 }
