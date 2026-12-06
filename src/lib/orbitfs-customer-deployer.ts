@@ -1436,7 +1436,7 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
     fail("Base patch rollback history does not match the latest applied Update",409,"BASE_UPDATE_ROLLBACK_CHAIN_MISMATCH");
   const authorizationInput={action:"rollback",rollbackScope:"update",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,projectId:install.vercel_project_id,components};
   await claimExecutionLease(authorizationInput);
-  const authorization=await masterExecuteDeployment({...authorizationInput,installedInventory:await verifiedInstalledInventory(install)});
+  const authorization=await masterExecuteDeployment({...authorizationInput,updaterProtocol:ORBITFS_UPDATER_PROTOCOL,installedInventory:await verifiedInstalledInventory(install)});
   const authorized=[...(authorization.componentPlan?.executionComponents||[])].sort();
   if(JSON.stringify(authorized)!==JSON.stringify([...components].sort()))fail("Rollback must match the exact applied component scope",409,"UPDATE_ROLLBACK_SCOPE_MISMATCH");
   await event(install,"update.rollback.started","info",`Rolling back OrbitFS Update ${releaseVersion}`,{releaseId,components,reason:rollbackReason});
@@ -1555,7 +1555,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   try{
     const authorizationInput={action,releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version),previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null};
     await claimExecutionLease(authorizationInput);
-    deploymentAuthorization=await masterExecuteDeployment({...authorizationInput,...(action==="update"?{installedInventory:await verifiedInstalledInventory(install)}:{})});
+    deploymentAuthorization=await masterExecuteDeployment({...authorizationInput,...(action==="update"?{updaterProtocol:ORBITFS_UPDATER_PROTOCOL,installedInventory:await verifiedInstalledInventory(install)}:{})});
   }catch(error:any){
     const code=String(error?.code||"LICENSE_MANAGER_AUTHORIZATION_FAILED").trim();
     const message=errorMessage(error,"License Manager declined deployment authorization");
@@ -1575,6 +1575,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     const parsed=await readArtifact(release);
     if((parsed.root as any).format!=="orbitfs-update-bundle-v3")fail("Published Update release is not an OrbitFS Update Bundle v3",422);
     const bundle=parsed.root as UpdateBundle;
+    if(String(deploymentAuthorization?.release?.artifactSha256||"").toLowerCase()!==parsed.artifactSha256.toLowerCase())fail("The downloaded artifact differs from the exact authorized release checksum",409,"UPDATE_AUTHORITY_CHECKSUM_MISMATCH");
     const allowedUpdateComponents=new Set(["base","engine-shared","apex","mcp","studio"]);
     const normalizeComponent=(value:unknown)=>{
       const component=String(value||"").trim().toLowerCase();
@@ -1622,6 +1623,14 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     const components:string[]=selectedTargets.components;
     if(JSON.stringify([...components].sort())!==JSON.stringify([...authoritativeComponents].sort()))fail("Installed component state changed after authorization; reconcile before applying this update",409,"UPDATE_INVENTORY_CHANGED");
     const skippedComponents=bundleComponents.filter(component=>!components.includes(component));
+    const pinnedVersions=deploymentAuthorization?.componentPlan?.targetComponentVersions;
+    if(pinnedVersions&&(Object.keys(pinnedVersions).length!==components.length||components.some(component=>typeof bundle.componentVersions?.[component]!=="string"||pinnedVersions[component]!==bundle.componentVersions[component])))fail("Update component versions differ from the exact authority snapshot",409,"UPDATE_AUTHORITY_VERSION_MISMATCH");
+    const pinnedInventory=deploymentAuthorization?.componentPlan?.installedInventorySnapshot;
+    if(pinnedInventory){
+      const verified=await verifiedInstalledInventory(install);
+      const canonical=(value:any)=>JSON.stringify(Object.entries({...value,addons:[...(value.addons||[])].sort()}).sort(([a],[b])=>a.localeCompare(b)));
+      if(canonical(pinnedInventory)!==canonical(verified))fail("Installed provider inventory differs from the exact authority snapshot",409,"UPDATE_INVENTORY_CHANGED");
+    }
     if(deploymentAuthorization?.notApplicable===true||!components.length){
       await event(install,"update.skipped","ok",`OrbitFS Update ${release.version} has no applicable targets for this installation`,{releaseId:release.id,releaseComponents:bundleComponents,skippedComponents,componentPlan:deploymentAuthorization?.componentPlan||null});
       return {...install,updateSkipped:true,updateVersion:String(release.version),skippedComponents};
