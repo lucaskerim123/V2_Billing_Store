@@ -1238,7 +1238,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   await progress!("verifying",{enginePhase:"committed",engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
   return {deploymentId,deploymentUrl,hostUrl,state:"ready",previousDeploymentId,componentVersions,checkpointId:lease.operationId,updatePlan:{executor:"orbitfs-updater-v2",components,projectId}};
 }
-async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
+async function prepareEngineRollback(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
   const targetId=String(previousDeploymentId||"").trim();
   const releaseId=String(attemptedReleaseId||install.metadata?.appliedUpdate?.releaseId||"").trim();
   const lease=engineExecutionLease(install,releaseId);
@@ -1255,6 +1255,11 @@ async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:stri
   const target=await verifyEngineDeployment(install,targetId,projectId);
   const hostUrl=await verifiedSelectedEngineHostUrl(install,host,projectId,String(production.project.name||""),currentId);
   if(!hostUrl)fail("Registered Engine domain could not be verified",409,"ENGINE_DOMAIN_UNVERIFIED");
+  return {targetId,lease,checkpointId,checkpoint,host,projectId,currentId,target,hostUrl};
+}
+async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string,prepared?:Awaited<ReturnType<typeof prepareEngineRollback>>){
+  const {targetId,lease,checkpointId,checkpoint,host,projectId,currentId,target,hostUrl}=prepared||await prepareEngineRollback(install,previousDeploymentId,attemptedReleaseId);
+  if((await productionEngineDeployment(install,projectId)).id!==currentId||String((await selectedEngineHostState(install,true))?.deploymentId||"")!==currentId)fail("Engine production or inventory changed after rollback preflight",409,"ENGINE_ROLLBACK_TARGET_MISMATCH");
   await requireSystem("rollback");
   await markUpdateMutation();
   await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
@@ -1450,13 +1455,28 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
   const authorization=await masterExecuteDeployment({...authorizationInput,updaterProtocol:ORBITFS_UPDATER_PROTOCOL,providerTargetReceiptVersion:1,installedInventory:await verifiedInstalledInventory(install)});
   const authorized=[...(authorization.componentPlan?.executionComponents||[])].sort();
   if(JSON.stringify(authorized)!==JSON.stringify([...components].sort()))fail("Rollback must match the exact applied component scope",409,"UPDATE_ROLLBACK_SCOPE_MISMATCH");
+  // Validate every rollback target, checkpoint and version before touching either provider project.
+  const baseRollbackId=wantsPanel?String(applied?.basePreviousDeploymentId||""):null;
+  const baseCurrentId=wantsPanel?String(applied?.basePatchDeploymentId||""):null;
+  if(wantsPanel){
+    if(!install.vercel_project_id||!baseRollbackId||!baseCurrentId||baseCurrentId!==String(install.vercel_deployment_id||"")||baseCurrentId===baseRollbackId)fail("The exact applied Base and its predecessor must be recorded",409,"BASE_PATCH_ROLLBACK_TARGET_INVALID");
+    await verifyBasePatchDeployment(install,String(install.vercel_project_id),baseRollbackId!);
+    if(await basePatchProduction(install,String(install.vercel_project_id))!==baseCurrentId)fail("Base production changed before rollback",409,"BASE_PATCH_PRODUCTION_CHANGED");
+  }
+  const preparedEngineRollback=wantsEngine?await prepareEngineRollback(install,String(applied?.enginePreviousDeploymentId||"")||null):undefined;
+  const restoreVersions=Object.fromEntries(components.map(component=>[component,String(component==="base"?(activeBasePatchChain.at(-2)?.version||install.release_version||""):(preparedEngineRollback?.checkpoint.previousEngine.componentVersions?.[component]||""))]));
+  if(Object.values(restoreVersions).some(version=>compareOrbitReleaseVersions(version,version)===null))fail("The exact predecessor component versions must be recorded before rollback",409,"UPDATE_ROLLBACK_VERSION_UNVERIFIED");
+  const pinnedVersions=authorization.componentPlan?.targetComponentVersions;
+  if(pinnedVersions&&(Object.keys(pinnedVersions).length!==components.length||components.some(component=>pinnedVersions[component]!==restoreVersions[component])))fail("Rollback versions do not match License Manager predecessor authority",409,"UPDATE_ROLLBACK_VERSION_UNVERIFIED");
+  const pinnedTargets=authorization.componentPlan?.rollbackTargetSnapshot;
+  if(pinnedTargets&&((wantsPanel&&(pinnedTargets.base?.projectId!==String(install.vercel_project_id)||pinnedTargets.base?.deploymentId!==baseRollbackId))||(wantsEngine&&(pinnedTargets.engine?.projectId!==preparedEngineRollback?.projectId||pinnedTargets.engine?.deploymentId!==preparedEngineRollback?.targetId))))fail("Rollback provider targets do not match License Manager predecessor authority",409,"UPDATE_ROLLBACK_PREDECESSOR_MISMATCH");
   await event(install,"update.rollback.started","info",`Rolling back OrbitFS Update ${releaseVersion}`,{releaseId,components,reason:rollbackReason});
   let engineResult:any=null,panelResult:any=null;
   let rollbackCommitAttempted=false;
   try{
     if(wantsEngine){
       const previousEngineDeploymentId=String(applied?.enginePreviousDeploymentId||"").trim()||null;
-      engineResult=await rollbackEngineUpdatePayload(install,previousEngineDeploymentId);
+      engineResult=await rollbackEngineUpdatePayload(install,previousEngineDeploymentId,undefined,preparedEngineRollback);
     }
     if(wantsPanel){
       if(!install.vercel_project_id)fail("Customer Vercel project is unavailable for Base patch rollback",409);
@@ -1469,9 +1489,8 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
       panelResult={vercel_deployment_id:previousDeploymentId,deployment_url:restoredUrl||(restored?.url?"https://"+String(restored.url).replace(/^https?:\/\//,""):install.deployment_url||null)};
     }
     const completedAt=new Date().toISOString();
-    const restoredEngineVersions=engineResult?.componentVersions&&typeof engineResult.componentVersions==="object"?engineResult.componentVersions:{};
-    const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?(activeBasePatchChain.at(-2)?.version||install.release_version):(restoredEngineVersions?.[component]||"")),status:"installed"}]));
-    if(Object.values(restoredComponentState).some(value=>compareOrbitReleaseVersions(value.version,value.version)===null))fail("Restored component version is not recorded",409,"UPDATE_ROLLBACK_VERSION_UNVERIFIED");
+    if(wantsEngine&&components.some(component=>component!=="base"&&engineResult?.componentVersions?.[component]!==restoreVersions[component]))fail("Restored Engine inventory differs from its preflight",409,"UPDATE_ROLLBACK_VERSION_UNVERIFIED");
+    const restoredComponentState=Object.fromEntries(components.map(component=>[component,{version:restoreVersions[component],status:"installed"}]));
     const rolledBackUpdate={...applied,receiptRecoveryVersion:1,rollbackOperationId:currentExecutionLease()?.operationId||null,restoredComponentVersions:Object.fromEntries(Object.entries(restoredComponentState).map(([component,value])=>[component,value.version])),rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
     const metadata={
       ...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),
