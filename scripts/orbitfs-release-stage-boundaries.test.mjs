@@ -162,7 +162,7 @@ test("tracked execution verifies exact production targets and records the affect
 import ts from "typescript";
 import vm from "node:vm";
 
-function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,change}={}){
+function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,interrupted=false,change}={}){
  const operationId="11111111-1111-4111-8111-111111111111",licenseId="22222222-2222-4222-8222-222222222222";
  const installationId="installation-1",releaseId="release-1";
  const heartbeat=new Date(Date.now()-31*60*1000).toISOString();
@@ -175,7 +175,19 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const install={id:"local-1",installation_id:installationId,auth_user_id:"customer-1",state:"ready",release_version:"1.0.0",deployment_url:"https://base.example.test",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",metadata:{[rollback?"rolledBackUpdate":"appliedUpdate"]:update,updaterConnection:{engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",engineHostUrl:"https://engine.example.test"}}};
  const production={prj_base:"dpl_base",prj_engine:"dpl_engine"};
  const finished=[],writes=[],reads=[],reports=[],historyWrites=[]; let historyRow=null,activeLease=null;
- change?.({authority,receipt,update,install,production,local,setHistory:value=>{historyRow=value;}});
+ const candidates=[],providerDeployments={};
+ let paginationNext=null;
+ if(interrupted){
+  authority.reported_phase="failed";
+  install.metadata.appliedUpdate=null;
+  local.detail.updateDatabaseCompleted=true;
+  const prefix=base?"basePatch":"engine";
+  const projectId=base?"prj_base":"prj_engine",previousId=base?"dpl_base":"dpl_engine";
+  Object.assign(local.detail,{[prefix+"Submission"]:{projectId,previousDeploymentId:previousId,releaseId,installationId,startedAt:heartbeat},[prefix+"Phase"]:"submitting"});
+  const candidate={id:"dpl_candidate",uid:"dpl_candidate",projectId,target:"production",readyState:"ERROR",meta:{orbitfsOperationId:operationId,orbitfsInstallationId:installationId,orbitfsReleaseId:releaseId}};
+  candidates.push(candidate);providerDeployments[candidate.id]=candidate;
+ }
+ change?.({authority,receipt,update,install,production,local,candidates,providerDeployments,setPagination:value=>{paginationNext=value;},setHistory:value=>{historyRow=value;}});
  function builder(){
   let patch;
   const q={select:()=>q,eq:()=>q,in:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch){writes.push(patch);return {data:{...local,...patch}};}return {data:local};}};
@@ -187,7 +199,8 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
   "@/lib/master-api":{masterRequest:async()=>({ok:true,operation:authority,receipt:replay?null:receipt}),masterExecuteDeployment:async input=>{assert.equal(activeLease.operationId,operationId);assert.equal(input.phase,"completed");reports.push(input);activeLease.reported=true;return {ok:true,recorded:true};},finishExecutionLease:async(...args)=>{assert.ok(args[1]!=="completed"||args[0].reported);finished.push(args);}},
   "@/lib/orbitfs-deployment":{vercelApi:async(user,path,options)=>{assert.equal(user,"customer-1");assert.ok(!options||options.method==="GET");reads.push(path);
     const id=path.split("/").at(-1);
-    if(path.startsWith("/v13/deployments/"))return {id,projectId:id==="dpl_base"?"prj_base":"prj_engine",readyState:"READY"};
+    if(path.startsWith("/v6/deployments?"))return {deployments:candidates,pagination:{next:paginationNext}};
+    if(path.startsWith("/v13/deployments/"))return providerDeployments[id]||{id,projectId:id==="dpl_base"?"prj_base":"prj_engine",readyState:"READY"};
     if(path.startsWith("/v9/projects/"))return {id,targets:{production:{id:production[id]}}};
     throw Error("unexpected provider request");
   }}
@@ -304,4 +317,44 @@ test("preflight failures release only operations that have not started customer 
  await assert.rejects(exports.markUpdateMutation(),e=>e.code==="OPERATION_CONTEXT_REQUIRED");
  const denied={acquired:true,authorized:false,providerMutationAttempted:false};
  await assert.rejects(exports.withExecutionLease(denied,()=>exports.markUpdateMutation()),e=>e.code==="OPERATION_CONTEXT_REQUIRED");
+});
+
+test("lost candidate response can settle a failed single-target build without redeploying",async()=>{
+ for(const components of [["base"],["mcp"]]){
+  const f=recoveryFixture({interrupted:true,components});
+  const result=await f.run();
+  assert.equal(result.operation.state,"failed");
+  assert.equal(f.finished.length,1);
+  assert.equal(f.finished[0][1],"failed");
+  assert.equal(f.finished[0][2].providerState,"candidate_failed_prior_ready");
+  assert.equal(f.finished[0][3],f.heartbeat);
+  assert.equal(f.reports.length,0);
+  assert.equal(f.writes.length,1);
+  assert.equal(result.operation.result.recoveredCandidate.deploymentId,"dpl_candidate");
+ }
+});
+test("interrupted candidate recovery refuses ambiguity, live candidates, changed production and unknown database outcomes",async()=>{
+ for(const change of [
+  x=>{x.candidates.length=0;},
+  x=>{x.candidates.push({...x.candidates[0],uid:"duplicate",id:"duplicate"});},
+  x=>{x.setPagination(123);},
+  x=>{x.providerDeployments.dpl_candidate.readyState="READY";},
+  x=>{x.providerDeployments.dpl_candidate.readyState="BUILDING";},
+  x=>{x.providerDeployments.dpl_candidate.meta.orbitfsInstallationId="wrong";},
+  x=>{x.production.prj_base="dpl_candidate";},
+  x=>{x.local.detail.updateDatabaseCompleted=false;},
+  x=>{x.local.detail.basePatchPhase="promoting";},
+  x=>{x.local.detail.basePatchSubmission.projectId="wrong";}
+ ]){
+  const f=recoveryFixture({interrupted:true,components:["base"],change});
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);
+  assert.equal(f.reports.length,0);
+  assert.equal(f.writes.length,0);
+ }
+});
+test("combined or partially promoted updates are not automatically settled as failed builds",async()=>{
+ const f=recoveryFixture({interrupted:true,components:["base","mcp"]});
+ await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ assert.equal(f.finished.length,0);
 });
