@@ -1237,7 +1237,7 @@ async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:stri
   return {deploymentId:targetId,hostUrl,state:"ready",componentVersions:restored.componentVersions||{},restoredVersion:restored.version};
 }
 
-async function previousDeployment(install:any):Promise<{vercel_deployment_id:string;deployment_url:string|null;release_version:string;release_id:string;created_at:string}>{const {data,error}=await licenseDb().from("orbitfs_installation_releases").select("vercel_deployment_id,deployment_url,release_version,release_id,created_at,action").eq("installation_id",install.id).eq("status","ready").neq("action","update").not("vercel_deployment_id","is",null).order("created_at",{ascending:false}).limit(5);if(error)throw error;const previous=(data||[]).find((r:any)=>String(r.release_id||"")!==String(install.release_id||""));if(!previous)throw Object.assign(new Error("No previous successful Base deployment is available for rollback"),{status:409});if(!previous.vercel_deployment_id||!previous.release_id||!previous.release_version)throw Object.assign(new Error("Previous Base deployment record is incomplete and cannot be rolled back"),{status:409});return {vercel_deployment_id:String(previous.vercel_deployment_id),deployment_url:previous.deployment_url?String(previous.deployment_url):null,release_version:String(previous.release_version),release_id:String(previous.release_id),created_at:String(previous.created_at||"")}}
+async function previousDeployment(install:any):Promise<{vercel_deployment_id:string;deployment_url:string|null;release_version:string;release_id:string;created_at:string}>{const {data,error}=await licenseDb().from("orbitfs_installation_releases").select("vercel_deployment_id,deployment_url,release_version,release_id,created_at,action").eq("installation_id",install.id).eq("status","ready").eq("release_type","base").neq("action","update").not("vercel_deployment_id","is",null).order("created_at",{ascending:false}).limit(5);if(error)throw error;const previous=(data||[]).find((r:any)=>String(r.release_id||"")!==String(install.release_id||""));if(!previous)throw Object.assign(new Error("No previous successful Base deployment is available for rollback"),{status:409});if(!previous.vercel_deployment_id||!previous.release_id||!previous.release_version)throw Object.assign(new Error("Previous Base deployment record is incomplete and cannot be rolled back"),{status:409});return {vercel_deployment_id:String(previous.vercel_deployment_id),deployment_url:previous.deployment_url?String(previous.deployment_url):null,release_version:String(previous.release_version),release_id:String(previous.release_id),created_at:String(previous.created_at||"")}}
 
 async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:string,authorityLicenseId:string,progress?:OperationProgress){
   const currentReleaseId=String(install.release_id||"").trim(),currentVersion=String(install.release_version||"").trim();
@@ -1422,6 +1422,7 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
   if(JSON.stringify(authorized)!==JSON.stringify([...components].sort()))fail("Rollback must match the exact applied component scope",409,"UPDATE_ROLLBACK_SCOPE_MISMATCH");
   await event(install,"update.rollback.started","info",`Rolling back OrbitFS Update ${releaseVersion}`,{releaseId,components,reason:rollbackReason});
   let engineResult:any=null,panelResult:any=null;
+  let rollbackCommitAttempted=false;
   try{
     if(wantsEngine){
       const previousEngineDeploymentId=String(applied?.enginePreviousDeploymentId||"").trim()||null;
@@ -1438,7 +1439,9 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
       panelResult={vercel_deployment_id:previousDeploymentId,deployment_url:restoredUrl||(restored?.url?"https://"+String(restored.url).replace(/^https?:\/\//,""):install.deployment_url||null)};
     }
     const completedAt=new Date().toISOString();
-    const rolledBackUpdate={...applied,rollbackOperationId:currentExecutionLease()?.operationId||null,rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
+    const restoredEngineVersions=engineResult?.componentVersions&&typeof engineResult.componentVersions==="object"?engineResult.componentVersions:{};
+    const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?install.release_version:(restoredEngineVersions?.[component]||engineResult?.restoredVersion||"")),status:"installed"}]));
+    const rolledBackUpdate={...applied,receiptRecoveryVersion:1,rollbackOperationId:currentExecutionLease()?.operationId||null,restoredComponentVersions:Object.fromEntries(Object.entries(restoredComponentState).map(([component,value])=>[component,value.version])),rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
     const metadata={
       ...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),
       appliedUpdate:null,
@@ -1460,16 +1463,16 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
     };
     const patch:any={metadata,last_deployment_at:completedAt,last_error:null,state:"ready"};
     if(panelResult){patch.vercel_deployment_id=panelResult.vercel_deployment_id;patch.deployment_url=panelResult.deployment_url||install.deployment_url;}
+    rollbackCommitAttempted=true;
     const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();
     if(error)throw error;
-    const history=await licenseDb().from("orbitfs_installation_releases").insert({installation_id:install.id,auth_user_id:install.auth_user_id,release_version:releaseVersion,release_id:releaseId,release_sha256:String(applied?.sha256||"")||null,source_commit:String(applied?.sourceCommit||"")||null,vercel_deployment_id:panelResult?.vercel_deployment_id||null,deployment_url:panelResult?.deployment_url||null,action:"rollback",status:"ready",ready_at:completedAt});
+    const history=await licenseDb().from("orbitfs_installation_releases").insert({id:currentExecutionLease()!.operationId,installation_id:install.id,auth_user_id:install.auth_user_id,release_version:releaseVersion,release_id:releaseId,release_sha256:String(applied?.sha256||"")||null,source_commit:String(applied?.sourceCommit||"")||null,vercel_deployment_id:panelResult?.vercel_deployment_id||engineResult?.deploymentId||null,panel_deployment_id:panelResult?.vercel_deployment_id||null,engine_deployment_id:engineResult?.deploymentId||null,deployment_url:panelResult?.deployment_url||engineResult?.hostUrl||null,action:"rollback",release_type:"update",components,status:"ready",ready_at:completedAt});
     if(history.error)throw history.error;
-    const restoredEngineVersions=engineResult?.componentVersions&&typeof engineResult.componentVersions==="object"?engineResult.componentVersions:{};
-    const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?install.release_version:(restoredEngineVersions?.[component]||engineResult?.restoredVersion||"")),status:"installed"}]));
     await masterExecuteDeployment({action:"rollback",rollbackScope:"update",phase:"completed",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,deploymentId:panelResult?.vercel_deployment_id||engineResult?.deploymentId||null,deploymentUrl:panelResult?.deployment_url||engineResult?.hostUrl||null,projectId:panelResult?install.vercel_project_id:install.metadata?.updaterConnection?.engineProjectId,projectName:panelResult?install.vercel_project_name:install.metadata?.updaterConnection?.engineProjectName,componentState:restoredComponentState,components:restoredComponentState});
     await event(data,"update.rollback.completed","ok",`OrbitFS Update ${releaseVersion} rolled back`,{releaseId,components,reason:rollbackReason,engine:engineResult,panel:panelResult,databaseMigrations:"retained-forward-compatible"});
     return data;
   }catch(error){
+    if(rollbackCommitAttempted)throw Object.assign(error instanceof Error?error:new Error(errorMessage(error,"Update rollback receipt failed")),{completionReconciliationRequired:true,updateRecovery:{reconciliationRequired:true,reason:"Rollback commit was attempted; reconcile the exact installed state and completion receipt"}});
     const message=error instanceof Error?error.message:String(error||"Update rollback failed");
     await Promise.allSettled([
       masterExecuteDeployment({action:"rollback",rollbackScope:"update",phase:"failed",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,components,error:message}),
@@ -1656,6 +1659,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     let engineAttempted=false;
     let databaseResult:any=null;
     let locallyCommitted=false;
+    let localCommitAttempted=false;
     try{
       await progress?.("migrating",{releaseId:String(release.id),components});
       if(releaseHasDatabasePackageContract(release)){
@@ -1692,7 +1696,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       const componentVersions=Object.fromEntries(components.map(component=>[component,String(declaredComponentVersions?.[component]||release.version||"")]));
       const componentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(componentVersions?.[component]||""),status:"installed"}]));
       const updateState={
-        version:String(release.version),releaseId:String(release.id),sha256:parsed.artifactSha256,operationId:currentExecutionLease()?.operationId||null,
+        version:String(release.version),releaseId:String(release.id),sha256:parsed.artifactSha256,receiptRecoveryVersion:1,operationId:currentExecutionLease()?.operationId||null,
         sourceCommit:String(bundle.sourceCommit||expectedSource(release)||""),channel:requestedChannel,
         components,releaseComponents:bundleComponents,skippedComponents,componentVersions,
         componentPlan:deploymentAuthorization?.componentPlan||null,appliedAt,
@@ -1734,12 +1738,13 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
           }}:{})
         }
       };
+      localCommitAttempted=true;
       const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();
       if(error)throw error;
       locallyCommitted=true;
       const historyDeploymentId=basePatchResult?.deploymentId||engineResult?.deploymentId||null;
       const historyDeploymentUrl=basePatchResult?.deploymentUrl||engineResult?.hostUrl||null;
-      const history=await licenseDb().from("orbitfs_installation_releases").insert({installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:bundle.sourceCommit||expectedSource(release)||null,vercel_deployment_id:historyDeploymentId,deployment_url:historyDeploymentUrl,action:"update",release_type:"update",components,status:"ready",ready_at:appliedAt});
+      const history=await licenseDb().from("orbitfs_installation_releases").insert({id:currentExecutionLease()!.operationId,installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:bundle.sourceCommit||expectedSource(release)||null,vercel_deployment_id:historyDeploymentId,panel_deployment_id:basePatchResult?.deploymentId||null,engine_deployment_id:engineResult?.deploymentId||null,deployment_url:historyDeploymentUrl,action:"update",release_type:"update",components,status:"ready",ready_at:appliedAt});
       if(history.error)throw history.error;
       const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
       const customer=customerResult.data||null;
@@ -1748,7 +1753,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       return data;
     }catch(updateError){
       const recovery:any={databaseMigrations:"forward-only",base:null,engine:null};
-      if(locallyCommitted)throw Object.assign(updateError instanceof Error?updateError:new Error(errorMessage(updateError,"Update receipt failed")),{updateRecovery:{reconciliationRequired:true,reason:"provider and local state committed; retry the authoritative receipt rather than reverting"}});
+      if(localCommitAttempted||locallyCommitted)throw Object.assign(updateError instanceof Error?updateError:new Error(errorMessage(updateError,"Update receipt failed")),{completionReconciliationRequired:true,updateRecovery:{reconciliationRequired:true,reason:"Provider and local commit outcome must be reconciled; retry the authoritative completion receipt rather than reverting"}});
       if(basePatchAttempted&&!basePatchResult)recovery.base={ok:false,reconciliationRequired:true,reason:"Base candidate submission, build or promotion may be unresolved; retain the recorded operation checkpoint"};
       if(basePatchAttempted&&basePatchResult?.previousDeploymentId&&install.vercel_project_id){
         try{
@@ -1824,7 +1829,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   await masterExecuteDeployment({action,phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version),previousVersion:previousVersion,deploymentId,deploymentUrl,projectId:install.vercel_project_id,projectName:install.vercel_project_name,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
   await event(data,action==="rollback"?"deployment.rollback.completed":"deployment.completed","ok",action==="rollback"?`Base rollback restored ${release.version} as fresh deployment ${deploymentId}`:`Vercel deployment ${deploymentId} is ready`,{action,releaseId:release.id,version:release.version,deploymentId,reason:rollbackReason||undefined,databaseMigrations:redeployMigrations});return data;
   }catch(error:any){
-    if(error?.orbitfsFailureReported===true)throw error;
+    if(error?.orbitfsFailureReported===true||error?.completionReconciliationRequired===true)throw error;
     await reportDeploymentFailure(install,{action,releaseId:String(release.id),licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version)},error);
     throw error;
   }
