@@ -10,7 +10,7 @@ const ACTIVE=["requested","authorising","validated","deploying","migrating","ver
 const STALE_MS=30*60*1000;
 const COMPLETED_RELEASE_ACTIONS=["deploy","redeploy","base_update","rollback","update","update_rollback"];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const fail=(code:string,message:string,status=409)=>{throw Object.assign(new Error(message),{code,status});};
+function fail(code:string,message:string,status=409):never{throw Object.assign(new Error(message),{code,status});}
 function exact(value:unknown){return String(value||"");}
 function committedUpdateForReplay(install:any,operationId:string,local:any,claim:any,authority:any){
  if(!["update","update_rollback"].includes(local.action)||authority.reported_phase||!authority.authorized_at)return null;
