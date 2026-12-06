@@ -5,6 +5,7 @@ import type {ExecutionLease} from "@/lib/orbitfs-execution-context";
 
 const ACTIVE=["requested","authorising","validated","deploying","migrating","verifying","promoting"];
 const STALE_MS=30*60*1000;
+const COMPLETED_RELEASE_ACTIONS=["deploy","redeploy","base_update","rollback","update","update_rollback"];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail=(code:string,message:string,status=409)=>{throw Object.assign(new Error(message),{code,status});};
 function exact(value:unknown){return String(value||"");}
@@ -22,7 +23,7 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const stale=Date.now()-new Date(local.heartbeat_at||local.updated_at).getTime()>STALE_MS;
  const leaseStale=Date.now()-new Date(authority.heartbeat_at).getTime()>STALE_MS;
  const terminal=Boolean(authority.finished_at&&["completed","failed","reconciled"].includes(authority.outcome)&&authority.result?.providerSettled===true);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&["deploy","redeploy","rollback"].includes(local.action))));
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action))));
  return {local,claim,authority,receipt:response.receipt,stale,leaseStale,terminal,recoverable};
 }
 async function verifyProductionDeployment(install:any,projectId:string,deploymentId:string){
@@ -30,6 +31,31 @@ async function verifyProductionDeployment(install:any,projectId:string,deploymen
  const deployment=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(deploymentId));
  const project=await vercelApi(exact(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId));
  if(exact(deployment?.projectId)!==projectId||exact(deployment?.id||deployment?.uid)!==deploymentId||exact(deployment?.readyState||deployment?.state).toUpperCase()!=="READY"||exact(project?.id)!==projectId||exact(project?.targets?.production?.id||project?.targets?.production?.uid)!==deploymentId)fail("PROVIDER_RECONCILIATION_REQUIRED","The exact recorded deployment is not confirmed as the current production target.");
+}
+function completedUpdateTargets(install:any,operationId:string,local:any,claim:any,authority:any,receipt:any){
+ const rollback=local.action==="update_rollback";
+ const update=rollback?install.metadata?.rolledBackUpdate:install.metadata?.appliedUpdate;
+ const expected=authority.authorization?.executionComponents;
+ const allowed=["base","engine-shared","mcp","apex","studio"];
+ if(!Array.isArray(expected)||!expected.length||expected.some((component:unknown)=>!allowed.includes(exact(component)))||new Set(expected).size!==expected.length)fail("PROVIDER_RECEIPT_REQUIRED","The authoritative Update scope is incomplete.");
+ if(!receipt||receipt.phase!=="completed"||receipt.action!==(rollback?"rollback":"update")||exact(receipt.release_id)!==exact(claim.releaseId)||exact(install.installation_id)!==claim.installationId||exact(update?.releaseId)!==exact(claim.releaseId)||exact(rollback?update?.rollbackOperationId:update?.operationId)!==operationId)fail("PROVIDER_RECEIPT_REQUIRED","The exact Update operation and completion receipt do not match.");
+ const reported=receipt.components&&typeof receipt.components==="object"&&!Array.isArray(receipt.components)?Object.keys(receipt.components):[];
+ const scope=Array.isArray(update?.components)?update.components:[];
+ if(JSON.stringify([...expected].sort())!==JSON.stringify([...scope].sort())||JSON.stringify([...expected].sort())!==JSON.stringify(reported.sort()))fail("PROVIDER_RECEIPT_REQUIRED","The Update completion scope differs from its authorization.");
+ const targets:Array<{projectId:string;deploymentId:string}>=[];
+ if(scope.includes("base")){
+  const deploymentId=exact(rollback?update.restoredBaseDeploymentId:update.basePatchDeploymentId);
+  if(!deploymentId||deploymentId!==exact(install.vercel_deployment_id)||!install.vercel_project_id)fail("PROVIDER_RECEIPT_REQUIRED","The registered Base deployment differs from the exact Update result.");
+  targets.push({projectId:exact(install.vercel_project_id),deploymentId});
+ }
+ if(scope.some((component:string)=>component!=="base")){
+  const connection=install.metadata?.updaterConnection;
+  const deploymentId=exact(rollback?update.restoredEngineDeploymentId:update.engineDeploymentId);
+  if(!deploymentId||deploymentId!==exact(connection?.engineDeploymentId)||!connection?.engineProjectId)fail("PROVIDER_RECEIPT_REQUIRED","The registered Engine deployment differs from the exact Update result.");
+  targets.push({projectId:exact(connection.engineProjectId),deploymentId});
+ }
+ if(!targets.length||exact(receipt.project_id)!==targets[0].projectId||exact(receipt.deployment_id)!==targets[0].deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","The authoritative receipt does not match the recorded provider target.");
+ return targets;
 }
 export async function reconcileOperation(install:any,operationId:string){
  const state=await inspectOperationRecovery(install,operationId);
@@ -45,10 +71,15 @@ export async function reconcileOperation(install:any,operationId:string){
    await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"},new Date(authority.heartbeat_at).toISOString());
    outcome="failed";
   }else{
-   // Only the narrow exact completed Base receipt can be finalized here.
-   // Unknown, partially committed or multi-component mutations retain locks.
-   if(!receipt||receipt.phase!=="completed"||exact(receipt.release_id)!==exact(claim.releaseId)||exact(install.installation_id)!==claim.installationId||exact(install.release_id)!==exact(claim.releaseId)||exact(install.vercel_project_id)!==exact(receipt.project_id)||exact(install.vercel_deployment_id)!==exact(receipt.deployment_id))fail("PROVIDER_RECEIPT_REQUIRED","The installed Base and exact License Manager completion receipt do not match.");
-   await verifyProductionDeployment(install,exact(receipt.project_id),exact(receipt.deployment_id));
+   // Completed release recovery is read-only at the provider. Verify every
+   // affected component before finishing; incomplete or legacy evidence stays locked.
+   if(local.action==="update"||local.action==="update_rollback"){
+    const targets=completedUpdateTargets(install,operationId,local,claim,authority,receipt);
+    for(const target of targets)await verifyProductionDeployment(install,target.projectId,target.deploymentId);
+   }else{
+    if(!receipt||receipt.phase!=="completed"||receipt.action!==local.action||exact(receipt.release_id)!==exact(claim.releaseId)||exact(install.installation_id)!==claim.installationId||exact(install.release_id)!==exact(claim.releaseId)||exact(install.vercel_project_id)!==exact(receipt.project_id)||exact(install.vercel_deployment_id)!==exact(receipt.deployment_id))fail("PROVIDER_RECEIPT_REQUIRED","The installed Base and exact License Manager completion receipt do not match.");
+    await verifyProductionDeployment(install,exact(receipt.project_id),exact(receipt.deployment_id));
+   }
    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"READY",deploymentId:exact(receipt.deployment_id)},new Date(authority.heartbeat_at).toISOString());
    outcome="completed";
   }
