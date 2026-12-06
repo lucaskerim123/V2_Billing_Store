@@ -24,7 +24,7 @@ type UpdateProgress={
 };
 type Stage=1|2|3|4|5;
 type UpdateMode="update"|"rollback";
-type ConfirmState={kind:"install"|"repair"|"rollback";title:string;description:string;confirmLabel:string;danger?:boolean}|null;
+type ConfirmState={kind:"install"|"repair"|"rollback"|"reconcile";title:string;description:string;confirmLabel:string;danger?:boolean}|null;
 const idOf=(release:Release|null|undefined)=>String(release?.id||release?.releaseId||"");
 const versionOf=(release:Release|null|undefined)=>String(release?.version||"");
 const dateLabel=(raw:unknown)=>{if(!raw)return "";const date=new Date(String(raw));return Number.isNaN(date.getTime())?"":date.toLocaleString()};
@@ -300,6 +300,18 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     }
   },[progress?.installationId,progress?.events?.[0]?.id,install?.id,stage,progressTarget]);
 
+  async function reconcileInterruptedOperation(confirmed=false){
+    const operationId=String(data?.activeOperation?.id||"");
+    if(!install?.id||!operationId||busy)return;
+    if(!confirmed){setConfirmState({kind:"reconcile",title:"Reconcile interrupted operation?",description:"Verify the exact authority receipt and provider state without redeploying. Uncertain operations retain ownership.",confirmLabel:"Reconcile"});return}
+    setBusy("reconcile");setMessage("");
+    try{
+      const res=await fetch("/api/orbitfs/installations/"+encodeURIComponent(String(install.id))+"/operations/reconcile",{method:"POST",headers:{...(await headers()),"content-type":"application/json"},body:JSON.stringify({operationId,confirm:true})});
+      const body=await res.json().catch(()=>({}));if(!res.ok)throw Error(body.error||"Operation remains locked.");
+      await load(true,false);setMessage("Recorded operation reconciled: "+String(body.operation?.state||"completed")+".");
+    }catch(e:any){setMessage(e?.message||"Operation remains locked.")}
+    finally{setBusy("")}
+  }
   async function verifyBaseDeployment(){
     if(!install?.id||busy)return;
     setBusy("verify-base");setMessage("");
@@ -603,7 +615,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
           <div><span className={!updateUnavailable?"ok":"blocked"}>{!updateUnavailable?"✓":"!"}</span><p>{updateUnavailable?"Update execution currently disabled":"Update authority available"}</p></div>
           <div><span className={updateDiscoveryReady?"ok":"blocked"}>{updateDiscoveryReady?"✓":"!"}</span><p>{updateDiscoveryReady?"Published Update discovery available":`Update discovery failed: ${updateDiscoveryError}`}</p></div>
           
-          {blockingBaseOperation&&<p className="orbitV5UpdateHint">Finish the active Base operation before installing an Update.</p>}
+          {blockingBaseOperation&&<div className="orbitV5UpdateHint">Finish the active installation operation before installing an Update.{(data?.activeOperation?.error_code==="OPERATION_RECONCILIATION_REQUIRED"||Date.now()-Date.parse(String(data?.activeOperation?.heartbeat_at||""))>30*60*1000)&&<button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void reconcileInterruptedOperation()}>{busy==="reconcile"?"Reconciling…":"Reconcile operation"}</button>}</div>}
           {busy&&<p className="orbitV5UpdateHint">Please wait for the current request to finish.</p>}
           {(alreadyInstalled||isPrevious)&&<p className="orbitV5UpdateHint">{alreadyInstalled?"This Update is already installed.":"This version is not newer than your recorded installed Update."}</p>}
         </div>
@@ -720,6 +732,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       if(kind==="install")void beginInstall(true);
       if(kind==="repair")void repairAppliedUpdate(true);
       if(kind==="rollback")void rollback(true);
+      if(kind==="reconcile")void reconcileInterruptedOperation(true);
     }}
   />
   </main>;
