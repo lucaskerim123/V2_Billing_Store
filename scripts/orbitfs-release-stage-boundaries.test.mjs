@@ -883,3 +883,47 @@ test("actual restoration executor rejects unrelated production and invalid Engin
   assert.equal(f.writes.length,0);
  }
 });
+
+
+function updateReviewFixture(){
+ const compile=(path,require)=>{const exports={};vm.runInNewContext(ts.transpileModule(read(path),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require});return exports;};
+ const versions=compile("src/lib/orbitfs-version.ts",()=>{throw Error("Unexpected dependency")});
+ const {previewUpdateReview}=compile("src/lib/orbitfs-update-review.ts",name=>{assert.equal(name,"./orbitfs-version");return versions;});
+ const install={id:"local",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",release_version:"1.0",release_id:"baseline"};
+ const binding={license_product_key:"orbitfs_base",components:{orbitfs_mcp:true}};
+ const snapshot={installationId:"local",inventory:{base:true,baseProjectId:"prj_base",baseDeploymentId:"dpl_base",engineHost:false,addons:[],componentVersions:{base:"1.0"}}};
+ const release={components:["base","mcp"],manifest:{minimumBaseVersion:"1.0",componentVersions:{base:"1.1",mcp:"2.0"}}};
+ return {previewUpdateReview,install,binding,snapshot,release};
+}
+test("customer Update review shows installed-only scope and component versions, not missing add-on installation",()=>{
+ const {previewUpdateReview,install,binding,snapshot,release}=updateReviewFixture();
+ const result=previewUpdateReview(release,snapshot,install,binding,"stable");
+ assert.equal(result.ready,true);
+ assert.equal(result.rows[0].state,"eligible");
+ assert.equal(result.rows[0].installedVersion,"1.0");
+ assert.equal(result.rows[0].targetVersion,"1.1");
+ assert.equal(result.rows[1].state,"not_installed");
+});
+test("customer Update review rejects stale inventory, unknown targets, missing versions, downgrade and incompatible Base",()=>{
+ const {previewUpdateReview,install,binding,snapshot,release}=updateReviewFixture();
+ for(const [r,s,i,channel] of [
+  [release,{...snapshot,installationId:"other"},install,"stable"],
+  [release,snapshot,{...install,vercel_deployment_id:"other"},"stable"],
+  [{...release,components:["unknown"]},snapshot,install,"stable"],
+  [{...release,manifest:{...release.manifest,componentVersions:{}}},snapshot,install,"stable"],
+  [{...release,manifest:{...release.manifest,componentVersions:{base:"0.9"}}},snapshot,install,"stable"],
+  [{...release,manifest:{...release.manifest,minimumBaseVersion:"2.0"}},snapshot,install,"stable"],
+  [{...release,manifest:{...release.manifest,baseCompatibilityChannel:"beta"}},snapshot,install,"stable"],
+  [{...release,components:["mcp"]},snapshot,install,"stable"]
+ ])assert.equal(previewUpdateReview(r,s,i,binding,channel).ready,false);
+});
+test("customer Update review distinguishes installed Engine components, licence and verified version evidence",()=>{
+ const {previewUpdateReview,install,binding,snapshot,release}=updateReviewFixture();
+ const engine={...snapshot,inventory:{...snapshot.inventory,engineHost:true,engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",addons:["mcp","apex"],componentVersions:{base:"1.0",mcp:"1.0","engine-shared":"1.0"}}};
+ const r={components:["engine-shared","mcp","apex"],manifest:{minimumBaseVersion:"1.0",componentVersions:{"engine-shared":"1.1",mcp:"2.0",apex:"1.1"}}};
+ const result=previewUpdateReview(r,engine,install,binding,"stable");
+ assert.equal(result.ready,true);
+ assert.equal(result.rows[2].state,"not_licensed");
+ const licensed={...binding,components:{...binding.components,orbitfs_apex:true}};
+ assert.equal(previewUpdateReview(r,engine,install,licensed,"stable").ready,false);
+});
