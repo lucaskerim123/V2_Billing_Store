@@ -6,6 +6,8 @@ export type ExecutionLease={
  licenseId?:string;
  releaseId?:string;
  kind?:string;
+ lifecycleAction?:string;
+ authorizationAttempted?:boolean;
  acquisitionAttempted:boolean;
  acquired:boolean;
  authorized:boolean;
