@@ -194,7 +194,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
   const baseReady=Boolean(install?.vercel_project_id&&baseVersion&&
     ["ready","deployed","active"].includes(String(install?.state||"").toLowerCase()));
   const hasBase=Boolean(install?.vercel_project_id&&baseVersion);
-  const activeOperation=data?.activeOperation?.installation_id===install?.id?data.activeOperation:null;
+  const activeOperation=install?.id&&data?.activeOperation?.installation_id===install.id?data.activeOperation:null;
   const blockingBaseOperation=Boolean(activeOperation);
   const interruptedOperation=Boolean(activeOperation&&(activeOperation.error_code==="OPERATION_RECONCILIATION_REQUIRED"||Date.now()-Date.parse(String(activeOperation.heartbeat_at||""))>30*60*1000));
   const canInspectRestoration=interruptedOperation&&activeOperation?.action==="update";
