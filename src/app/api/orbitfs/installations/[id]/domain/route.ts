@@ -85,7 +85,7 @@ async function customDomainDns(install:any,domainInput:unknown,entryInput?:any){
     domain,
     verified,
     misconfigured,
-    configured:Boolean(verified&&!misconfigured),
+    configured:Boolean(verified&&!misconfigured&&configError===null&&config?.misconfigured===false),
     configuredBy:config?.configuredBy||null,
     records:uniqueDnsRecords(records),
     nameservers,
@@ -140,13 +140,26 @@ async function cacheAuthorityState(install:any,state:any){
   if(result.error)throw result.error;
   return result.data;
 }
-function domainState(install:any,authority:any,domains:any[]){
+async function domainState(install:any,authority:any,domains:any[]){
   const state=panelDomain(authority);
   const generated=state.generatedDomain||generatedDomain(install)||null;
-  const selected=state.domainName?domains.find((item:any)=>normalizeHost(item?.name)===state.domainName):null;
-  const providerVerified=state.mode==="generated"||state.mode==="vercel"||Boolean(selected?.verified===true&&selected?.misconfigured!==true);
+  const domain=state.mode==="generated"?generated:state.domainName;
+  const selected=domain?domains.find((item:any)=>normalizeHost(item?.name)===domain&&!item?.redirect&&!item?.gitBranch&&!item?.customEnvironmentId):null;
+  const project=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}`).catch(()=>null);
+  const productionVerified=Boolean(String(project?.id||"")===String(install.vercel_project_id||"")&&String(project?.targets?.production?.id||project?.targets?.production?.uid||"")===String(install.vercel_deployment_id||"")&&install.vercel_deployment_id);
+  let providerVerified=false;
+  if(domain&&productionVerified){
+    if(state.mode==="custom"){
+      const dns=selected?await customDomainDns(install,domain,selected):null;
+      providerVerified=Boolean(dns?.configured&&dns?.configError===null);
+    }else{
+      const alias=await vercelApi(String(install.auth_user_id),`/v4/aliases/${encodeURIComponent(domain)}`).catch(()=>null);
+      const aliasProject=String(alias?.projectId||alias?.project?.id||alias?.deployment?.projectId||"");
+      providerVerified=String(alias?.deploymentId||alias?.deployment?.id||"")===String(install.vercel_deployment_id)&&(!aliasProject||aliasProject===String(install.vercel_project_id));
+    }
+  }
   const providerDomains=domains.filter((item:any)=>normalizeHost(item?.name)&&!item?.redirect&&!item?.gitBranch&&!item?.customEnvironmentId).map((item:any)=>({name:normalizeHost(item.name),verified:item.verified===true&&item.misconfigured!==true,generated:normalizeHost(item.name)===generated}));
-  return {...state,generatedDomain:generated,providerVerified,providerDomains};
+  return {...state,generatedDomain:generated,providerVerified,productionVerified,providerDomains,providerDrift:state.verified&&!providerVerified};
 }
 async function checkAlias(install:any,value:unknown){
   const domain=normalizeVercelAlias(value);
@@ -168,7 +181,7 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string}>}){
     const licenseId=await authorityLicenseId(install,String(user.id));
     const authority=await masterInstallationPanelDomain(String(install.installation_id),licenseId);
     const domains=await projectDomains(install);
-    const state=domainState(install,authority,domains);
+    const state=await domainState(install,authority,domains);
     const selected=state.mode==="custom"&&state.domainName?domains.find((item:any)=>normalizeHost(item?.name)===state.domainName):null;
     const dns=state.mode==="custom"&&state.domainName?await customDomainDns(install,state.domainName,selected).catch(()=>null):null;
     return Response.json({domain:state,dns,authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
@@ -195,6 +208,8 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const requestedDomain=action==="verify"?normalizeCustomDomain(body.domain):action==="adopt"?normalizeHost(body.domain):mode==="vercel"?normalizeVercelAlias(body.domain):mode==="custom"?normalizeCustomDomain(body.domain):"";
     const result=await runTrackedLifecycleMutation({install,action:"domain",jobId:baseIdempotencyKey(req,body,true),options:{removeDatabase:false,removeStorage:false,releaseLicense:false,domainAction:action,domainMode:mode,domainName:requestedDomain},execute:async fresh=>{
     install=fresh;
+    const currentProject=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}`);
+    if(String(currentProject?.id||"")!==String(install.vercel_project_id)||String(currentProject?.targets?.production?.id||currentProject?.targets?.production?.uid||"")!==String(install.vercel_deployment_id))throw Object.assign(new Error("Registered Base is not the current production deployment. Reconcile before changing domains."),{status:409,code:"BASE_PRODUCTION_CHANGED"});
     if(action==="adopt"){
       const domain=normalizeHost(body.domain);
       const domains=await projectDomains(install);
@@ -207,7 +222,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       const verified=entry.verified===true&&entry.misconfigured!==true&&(mode!=="custom"||Boolean(dns?.configured&&!dns?.configError));
       if(!verified)throw Object.assign(new Error("The selected Vercel domain is not verified or its DNS routing is incomplete."),{status:409,code:"BASE_DOMAIN_NOT_VERIFIED"});
       const recorded=await masterRecordInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,panel_domain:{mode,domain_name:mode==="generated"?null:domain,verified:true,effective_url:`https://${domain}`}});
-      const state=domainState(install,recorded,domains);
+      const state=await domainState(install,recorded,domains);
       if(state.mode!==mode||(mode!=="generated"&&state.domainName!==domain))throw Object.assign(new Error("License Manager did not retain the selected address."),{status:502,code:"BASE_DOMAIN_AUTHORITY_MISMATCH"});
       install=await cacheAuthorityState(install,state);
       const saved=await licenseDb().from("orbitfs_installations").update({production_url:state.effectiveUrl,updated_at:new Date().toISOString()}).eq("id",install.id).eq("auth_user_id",install.auth_user_id).select().single();
@@ -232,21 +247,21 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
           :"Vercel could not verify the custom domain yet. Check the domain in Vercel and try again after the required DNS records propagate.";
         const generated=generatedDomain(install);
         const recorded=await masterRecordInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,panel_domain:{mode:"custom",domain_name:domain,verified:false,effective_url:generated?`https://${generated}`:null}});
-        const state=domainState(install,recorded,await projectDomains(install));
+        const state=await domainState(install,recorded,await projectDomains(install));
         install=await cacheAuthorityState(install,state);
         return {installation:install,response:{error:message,code:"BASE_CUSTOM_DOMAIN_VERIFY_PENDING",dns,verificationPending:true},status:409};
       }
       const domains=await projectDomains(install);
       const refreshed=domains.find((item:any)=>normalizeHost(item?.name)===domain)||verification||attached;
       const dns=await customDomainDns(install,domain,refreshed).catch(()=>null);
-      const verified=Boolean((verification?.verified===true||refreshed?.verified===true)&&refreshed?.misconfigured!==true&&dns?.misconfigured!==true);
+      const verified=Boolean((verification?.verified===true||refreshed?.verified===true)&&refreshed?.misconfigured!==true&&dns?.configured===true&&dns?.configError===null);
       const generated=generatedDomain(install);
       const recorded=await masterRecordInstallationPanelDomain({
         installation_id:install.installation_id,
         license_id:licenseId,
         panel_domain:{mode:"custom",domain_name:domain,verified,effective_url:verified?`https://${domain}`:(generated?`https://${generated}`:null)}
       });
-      const state=domainState(install,recorded,domains);
+      const state=await domainState(install,recorded,domains);
       install=await cacheAuthorityState(install,state);
       install=await syncDeployment(install);
       await event(install,"panel.domain_verification",verified?"ok":"warning",verified?`Base Panel custom domain ${domain} verified with Vercel.`:`Vercel ownership verification completed for ${domain}, but DNS routing is not fully configured yet.`,{authority:"license-manager",mode:"custom",domainName:domain,verified,dnsConfigured:dns?.configured===true,dnsRecordCount:Number(dns?.records?.length||0)});
@@ -263,7 +278,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         license_id:licenseId,
         panel_domain:{mode:"generated",domain_name:null,verified:true,effective_url:generated?`https://${generated}`:null}
       });
-      const state=domainState(install,recorded,await projectDomains(install));
+      const state=await domainState(install,recorded,await projectDomains(install));
       install=await cacheAuthorityState(install,state);
       install=await syncDeployment(install);
       await event(install,"panel.domain_preference","ok","Base Panel address changed to the generated Vercel domain",{authority:"license-manager",mode:"generated",domainName:null});
@@ -283,7 +298,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       }catch(error:any){if(Number(error?.status||0)!==404)throw error;}
       const existingProject=String(alias?.projectId||alias?.project?.id||alias?.deployment?.projectId||"").trim();
       const existingDeployment=String(alias?.deploymentId||alias?.deployment?.id||"").trim();
-      if(existingProject&&existingProject!==projectId){
+      if((existingProject&&existingProject!==projectId)||(existingDeployment&&existingDeployment!==deploymentId&&!existingProject)){
         throw Object.assign(new Error(`${domain} belongs to another Vercel project. The Base address was not changed.`),{status:409,code:"BASE_VERCEL_ALIAS_UNAVAILABLE"});
       }
       if(existingDeployment!==deploymentId){
@@ -307,7 +322,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         license_id:licenseId,
         panel_domain:{mode:"vercel",domain_name:domain,verified:true,effective_url:`https://${domain}`}
       });
-      const state=domainState(install,recorded,await projectDomains(install));
+      const state=await domainState(install,recorded,await projectDomains(install));
       if(state.mode!=="vercel"||state.domainName!==domain){
         throw Object.assign(new Error("License Manager did not retain the Vercel address."),{status:502,code:"BASE_DOMAIN_AUTHORITY_MISMATCH"});
       }
@@ -330,14 +345,14 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const refreshed=domains.find((item:any)=>normalizeHost(item?.name)===domain)||entry;
     const dns=await customDomainDns(install,domain,refreshed);
     // A Vercel ownership flag alone does not prove DNS routing is configured.
-    const verified=Boolean(refreshed?.verified===true&&refreshed?.misconfigured!==true&&dns.misconfigured!==true&&dns.configError===null);
+    const verified=Boolean(refreshed?.verified===true&&refreshed?.misconfigured!==true&&dns.configured&&dns.configError===null);
     const effectiveUrl=verified?`https://${domain}`:(generated?`https://${generated}`:null);
     const recorded=await masterRecordInstallationPanelDomain({
       installation_id:install.installation_id,
       license_id:licenseId,
       panel_domain:{mode:"custom",domain_name:domain,verified,effective_url:effectiveUrl}
     });
-    const state=domainState(install,recorded,domains);
+    const state=await domainState(install,recorded,domains);
     install=await cacheAuthorityState(install,state);
     install=await syncDeployment(install);
     await event(install,"panel.domain_preference",verified?"ok":"warning",verified?`Base Panel custom domain changed to ${domain}`:`Base Panel custom domain ${domain} is waiting for Vercel DNS verification`,{authority:"license-manager",mode:"custom",domainName:domain,verified,dnsRecordCount:Number(dns?.records?.length||0)});
