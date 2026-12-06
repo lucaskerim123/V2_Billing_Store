@@ -1669,7 +1669,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       if(!previous||compareOrbitReleaseVersions(previous,previous)===null)fail("Installed component version is unavailable: "+component,409,"INSTALLED_COMPONENT_VERSION_REQUIRED");
       const comparison=compareOrbitReleaseVersions(next,previous);
       if(comparison===null)fail("Approved component version is invalid: "+component,422,"UPDATE_COMPONENT_VERSION_REQUIRED");
-      if(comparison<0)fail("Forward Updates cannot downgrade "+component+" from "+previous+" to "+next,409,"UPDATE_COMPONENT_DOWNGRADE_FORBIDDEN");
+      if(comparison!==null&&comparison<0)fail("Forward Updates cannot downgrade "+component+" from "+previous+" to "+next,409,"UPDATE_COMPONENT_DOWNGRADE_FORBIDDEN");
     }
     const compatibilityChannel=String(bundle.baseCompatibilityChannel||"").trim().toLowerCase();
     if(compatibilityChannel){
