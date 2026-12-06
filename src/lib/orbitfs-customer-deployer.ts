@@ -1302,10 +1302,81 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   await signedEngineHealth(install,hostUrl!,projectId);
   const version=String(release.version),sourceCommit=String(bundle.sourceCommit||expectedSource(release)||""),sha256=String(release.checksum||release.sha256||"");
   const nextEngine={version,releaseId:String(release.id),sha256,sourceCommit,components:[...new Set([...(checkpoint.previousEngine.components||[]),...components])],componentVersions,fileInventory:files.map(({file,component,sha256,size})=>({file,component,sha256,size})),deploymentId,activatedAt:new Date().toISOString()};
+  await heartbeatExecutionLease(lease);
   await commitEngineInventory(install,previousDeploymentId,{state:"ready",hostUrl,deploymentId,deploymentUrl,releaseVersion:version,releaseId:String(release.id),releaseChannel:channel,releaseSha256:sha256,releaseSourceCommit:sourceCommit,releaseFileCount:files.length,distribution:"orbitfs-store-package-v1",updaterConnected:true,pendingDeploymentId:null,pendingDeploymentUrl:null,pendingReleaseId:null,pendingReleaseVersion:null,pendingReleaseInventory:null,pendingReleaseComponents:[],pendingReleaseComponentVersions:{}},nextEngine,components);
   await writeEngineCheckpoint(install,lease.operationId,{...staged,phase:"committed"});
   await progress!("verifying",{enginePhase:"committed",engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
   return {deploymentId,deploymentUrl,hostUrl,state:"ready",previousDeploymentId,componentVersions,checkpointId:lease.operationId,updatePlan:{executor:"orbitfs-updater-v2",components,projectId}};
+  }};
+}
+/** Preflight every original provider target before a customer-confirmed recovery.
+ * This does not submit new builds, run migrations, or change provider state. */
+export async function prepareManualUpdateRestoration(install:any,plan:Record<string,{projectId:string;previousDeploymentId:string;candidateDeploymentId:string}>,authority:any,local:any){
+  const operationId=String(local.id),installationId=String(install.installation_id),releaseId=String(authority.release_id);
+  const inventory=authority.authorization?.installedInventorySnapshot;
+  const components=(authority.authorization?.executionComponents||[]).filter((component:string)=>component!=="base");
+  const invalid=(message:string)=>fail(message,409,"PROVIDER_RECONCILIATION_REQUIRED");
+  if(!inventory||String(authority.operation_id)!==operationId||String(authority.installation_id)!==installationId||String(install.vercel_project_id)!==String(inventory.baseProjectId)||String(install.vercel_deployment_id)!==String(inventory.baseDeploymentId)||install.metadata?.appliedUpdate?.operationId===operationId)invalid("The committed Billing installation differs from its pinned predecessor");
+  const checks:Array<()=>Promise<void>>=[];
+  // Require all source identities and current production pointers to be known.
+  // An unrelated deployment is never restored over.
+  for(const [group,target] of Object.entries(plan)){
+    const {projectId,previousDeploymentId,candidateDeploymentId}=target;
+    const candidate=group==="base"?await verifyBasePatchDeployment(install,projectId,candidateDeploymentId):await verifyEngineDeployment(install,candidateDeploymentId,projectId);
+    if(candidate.target!=="production"||String(candidate.meta?.orbitfsOperationId||"")!==operationId||String(candidate.meta?.orbitfsInstallationId||"")!==installationId||String(candidate.meta?.orbitfsReleaseId||"")!==releaseId)invalid("The candidate does not match its recorded Update");
+    const phase=String(local.detail?.[group==="base"?"basePatchPhase":"enginePhase"]||"");
+    const prior=group==="base"?await verifyBasePatchDeployment(install,projectId,previousDeploymentId):await verifyEngineDeployment(install,previousDeploymentId,projectId);
+    const production=group==="base"?await basePatchProduction(install,projectId):(await productionEngineDeployment(install,projectId)).id;
+    if(![previousDeploymentId,candidateDeploymentId].includes(production)||(phase==="staged"&&production!==previousDeploymentId)||(phase==="promoting"&&production===previousDeploymentId&&!authority.authorization?.recoveryFence))invalid("Production is unrelated or the promotion outcome is still uncertain");
+    if(group==="base"){
+      checks.push(async()=>{
+        const current=await basePatchProduction(install,projectId);
+        if(current!==production&&current!==previousDeploymentId)invalid("Base production changed after recovery preflight");
+        if(current===candidateDeploymentId)await restoreBasePatchDeployment(install,candidateDeploymentId,previousDeploymentId);
+        else{
+          await verifyBasePatchPromotion(install,projectId,previousDeploymentId);
+          await heartbeatExecutionLease(currentExecutionLease()!);
+          await ensureSelectedBaseVercelAliasOnDeployment(install,previousDeploymentId);
+        }
+      });
+    }else{
+      const checkpoint=await readEngineSetting(install,checkpointKey(operationId));
+      const host=await selectedEngineHostState(install,true);
+      const active=(await readEngineSetting(install,"updates.active_release"))?.engine;
+      const hostId=String(host?.deploymentId||"");
+      const versions=(value:any)=>JSON.stringify(Object.entries(value||{}).sort(([a],[b])=>a.localeCompare(b)));
+      const priorVersions=Object.fromEntries(Object.entries(inventory.componentVersions||{}).filter(([key])=>key!=="base"));
+      if(checkpoint?.format!=="orbitfs-billing-engine-checkpoint-v1"||checkpoint.operationId!==operationId||checkpoint.installationId!==installationId||checkpoint.releaseId!==releaseId||checkpoint.projectId!==projectId||checkpoint.previousDeploymentId!==previousDeploymentId||checkpoint.candidateDeploymentId!==candidateDeploymentId||!checkpoint.previousHost||!checkpoint.previousEngine||checkpoint.previousEngine.deploymentId!==previousDeploymentId||!Array.isArray(checkpoint.previousEngine.fileInventory)||!checkpoint.previousEngine.fileInventory.length||Object.entries(priorVersions).some(([key,value])=>checkpoint.previousEngine.componentVersions?.[key]!==value)||JSON.stringify([...(checkpoint.components||[])].sort())!==JSON.stringify([...components].sort())||String(host?.projectId||"")!==projectId||String(active?.deploymentId||"")!==hostId||![previousDeploymentId,candidateDeploymentId].includes(hostId)||host.pendingDeploymentId||host.pendingReleaseId)invalid("Engine predecessor or inventory checkpoint is not exact");
+      if(hostId===previousDeploymentId&&(String(active.releaseId)!==String(checkpoint.previousEngine.releaseId)||versions(active.componentVersions)!==versions(checkpoint.previousEngine.componentVersions)))invalid("Prior Engine inventory differs from the recorded checkpoint");
+      if(hostId===candidateDeploymentId&&String(active.releaseId)!==releaseId)invalid("Engine candidate inventory differs from the authorized release");
+      const project=(await productionEngineDeployment(install,projectId)).project;
+      const hostUrl=await verifiedSelectedEngineHostUrl(install,host,projectId,String(project.name||""),hostId);
+      if(!hostUrl)invalid("Engine recovery domain cannot be verified");
+      checks.push(async()=>{
+        const lease=currentExecutionLease()!;
+        const current=(await productionEngineDeployment(install,projectId)).id;
+        const liveHost=await selectedEngineHostState(install,true);
+        const liveInventory=(await readEngineSetting(install,"updates.active_release"))?.engine;
+        if((current!==production&&current!==previousDeploymentId)||String(liveHost?.projectId||"")!==projectId||String(liveHost?.deploymentId||"")!==hostId||String(liveInventory?.deploymentId||"")!==hostId)invalid("Engine provider or inventory changed after recovery preflight");
+        await heartbeatExecutionLease(lease);
+        if(current===candidateDeploymentId){
+          await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(previousDeploymentId),{method:"POST",body:JSON.stringify({})});
+        }
+        await verifyPromotedEngine(install,projectId,previousDeploymentId);
+        await rebindSelectedEngineVercelAlias(install,liveHost,previousDeploymentId,projectId);
+        await signedEngineHealth(install,hostUrl!,projectId);
+        await heartbeatExecutionLease(lease);
+        if(hostId===candidateDeploymentId)await commitEngineInventory(install,candidateDeploymentId,{...checkpoint.previousHost,hostUrl,deploymentId:previousDeploymentId,deploymentUrl:normalizedHttpsOrigin("https://"+String(prior.url||"").replace(/^https?:\\/\\//,"")),state:"ready"},{...checkpoint.previousEngine,deploymentId:previousDeploymentId},components);
+        await writeEngineCheckpoint(install,operationId,{...checkpoint,phase:"rolled_back",rolledBackAt:new Date().toISOString(),rollbackOperationId:operationId});
+      });
+    }
+  }
+  return {restore:async()=>{
+    const lease=currentExecutionLease();
+    if(!lease?.acquired||!lease.authorized||!lease.recoveryToken||lease.operationId!==operationId||lease.installationId!==installationId||lease.releaseId!==releaseId)invalid("Manual restoration requires exact fenced authority");
+    await requireSystem("rollback");
+    // Restore Engine before Base to keep the original Base/Engine relationship.
+    for(const restore of checks.reverse()){await heartbeatExecutionLease(lease!);await restore();}
   }};
 }
 async function prepareEngineRollback(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
@@ -1896,6 +1967,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
           }}:{})
         }
       };
+      await heartbeatExecutionLease(currentExecutionLease()!);
       localCommitAttempted=true;
       const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();
       if(error)throw error;
