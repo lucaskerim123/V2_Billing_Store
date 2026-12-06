@@ -724,3 +724,28 @@ test("domain replay refuses a changed local deployment identity and missing cust
   assert.equal(f.reports.length,0);assert.equal(f.finished.length,0);
  }
 });
+
+
+test("Engine alias rebind refuses unrelated or unverified existing deployment ownership",async()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const start=source.indexOf("async function rebindSelectedEngineVercelAlias"),end=source.indexOf("\n}",start)+2;
+ const compiled=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const alias of [{projectId:"prj_other",deploymentId:"dpl_other"},{deploymentId:"dpl_other"}]){
+  let writes=0;
+  const run=vm.runInNewContext(compiled+"\nrebindSelectedEngineVercelAlias",{vercelApi:async(user,path,options)=>{if(options?.method==="POST")writes++;return alias;},currentExecutionLease:()=>({acquired:true,authorized:true}),heartbeatExecutionLease:async()=>{},fail:(message,status,code)=>{throw Object.assign(new Error(message),{code,status});}});
+  await assert.rejects(run({auth_user_id:"u"},{domainMode:"vercel",domainName:"engine.vercel.app"},"dpl_new","prj_engine"),e=>e.code==="ENGINE_VERCEL_ALIAS_UNAVAILABLE");
+  assert.equal(writes,0);
+ }
+});
+test("Engine alias rebind is idempotent and verifies the exact updated deployment",async()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const start=source.indexOf("async function rebindSelectedEngineVercelAlias"),end=source.indexOf("\n}",start)+2;
+ const compiled=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const initial of ["dpl_old","dpl_new"]){
+  let target=initial,writes=0,heartbeats=0;
+  const run=vm.runInNewContext(compiled+"\nrebindSelectedEngineVercelAlias",{vercelApi:async(user,path,options)=>{if(options?.method==="POST"){writes++;target="dpl_new";}return {projectId:"prj_engine",deploymentId:target};},currentExecutionLease:()=>({acquired:true,authorized:true}),heartbeatExecutionLease:async()=>{heartbeats++;},fail:(message,status,code)=>{throw Object.assign(new Error(message),{code,status});}});
+  await run({auth_user_id:"u"},{domainMode:"vercel",domainName:"engine.vercel.app"},"dpl_new","prj_engine");
+  assert.equal(writes,initial==="dpl_new"?0:1);
+  assert.equal(heartbeats,writes);
+ }
+});
