@@ -149,10 +149,12 @@ export async function runBaseLifecycleOperation(input:{
       operation=await patchOperation(String(operation.id),progressPatch);
     }));
     if(!lease.acquired||!lease.authorized)throw operationError("OPERATION_AUTHORITY_UNVERIFIED","The execution did not establish authoritative ownership.",503,false,String(operation.id));
+    let verifiedTarget:{projectId:string;deploymentId:string}|null=null;
+    const verifiedTargets:Array<{projectId:string;deploymentId:string}>=[];
     if(action==="initialize"){
       if(!lease.databaseVerified||!lease.initialization||!installation?.database_initialized_at||String(installation.supabase_project_ref)!==lease.initialization.databaseProjectRef||String(installation.release_id)!==lease.releaseId)throw operationError("DATABASE_INITIALIZATION_RECEIPT_REQUIRED","Verified database initialization receipt is missing.",409,false,String(operation.id));
     }else if(!lease.notApplicable){
-      const targets:Array<{projectId:string;deploymentId:string}>=[];
+      const targets=verifiedTargets;
       const addTarget=(projectId:unknown,deploymentId:unknown)=>{
         if(!projectId||!deploymentId)throw operationError("PROVIDER_RECEIPT_REQUIRED","The provider deployment identity is missing. Reconciliation is required.",409,false,String(operation.id));
         targets.push({projectId:String(projectId),deploymentId:String(deploymentId)});
@@ -165,21 +167,24 @@ export async function runBaseLifecycleOperation(input:{
       }else addTarget(installation?.vercel_project_id,installation?.vercel_deployment_id);
       for(const target of targets){
         const provider=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(target.deploymentId));
-        if(String(provider?.projectId||"")!==target.projectId||String(provider?.readyState||provider?.state||"").toUpperCase()!=="READY")throw operationError("PROVIDER_RECONCILIATION_REQUIRED","Provider deployment is not confirmed ready in the registered project.",409,false,String(operation.id));
+        const project=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(target.projectId));
+        if(String(provider?.id||provider?.uid||"")!==target.deploymentId||String(provider?.projectId||"")!==target.projectId||String(provider?.readyState||provider?.state||"").toUpperCase()!=="READY"||String(project?.id||"")!==target.projectId||String(project?.targets?.production?.id||project?.targets?.production?.uid||"")!==target.deploymentId)throw operationError("PROVIDER_RECONCILIATION_REQUIRED","Exact provider deployment is not confirmed as the current ready production target.",409,false,String(operation.id));
       }
+      verifiedTarget=targets[0]||null;
     }
-    await finishExecutionLease(lease,"completed",action==="initialize"?{providerSettled:true,providerState:"database_verified",...lease.initialization}:{providerSettled:true,providerState:lease.notApplicable?"not_applicable":"READY",deploymentId:String(installation?.vercel_deployment_id||"")});
+    await finishExecutionLease(lease,"completed",action==="initialize"?{providerSettled:true,providerState:"database_verified",...lease.initialization}:{providerSettled:true,providerState:lease.notApplicable?"not_applicable":"READY",deploymentId:verifiedTarget?.deploymentId||""});
     operation=await patchOperation(String(operation.id),{
       state:"completed",
       completed_at:new Date().toISOString(),
-      vercel_project_id:installation?.vercel_project_id||install.vercel_project_id||null,
-      vercel_deployment_id:installation?.vercel_deployment_id||null,
+      vercel_project_id:verifiedTarget?.projectId||null,
+      vercel_deployment_id:verifiedTarget?.deploymentId||null,
       result:{
         installationId:installation?.installation_id||install.installation_id||null,
-        releaseId:installation?.release_id||null,
-        releaseVersion:installation?.release_version||null,
-        projectId:installation?.vercel_project_id||null,
-        deploymentId:installation?.vercel_deployment_id||null
+        releaseId:lease.releaseId||null,
+        releaseVersion:action==="update"?installation?.metadata?.appliedUpdate?.version||null:action==="update_rollback"?installation?.metadata?.rolledBackUpdate?.version||null:installation?.release_version||null,
+        projectId:verifiedTarget?.projectId||null,
+        deploymentId:verifiedTarget?.deploymentId||null,
+        verifiedTargets
       }
     });
     return {operation,installation,replayed:false};
