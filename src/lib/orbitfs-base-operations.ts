@@ -204,8 +204,8 @@ export async function runBaseLifecycleOperation(input:{
 
 /** Lifecycle provider mutations use the same unique active ledger as Base/Update. */
 export async function runTrackedLifecycleMutation<T extends {installation:any}>(input:{
- install:any; action:"undeploy"|"uninstall"; jobId:string;
- options:{removeDatabase:boolean;removeStorage:boolean;releaseLicense:boolean};
+ install:any; action:"undeploy"|"uninstall"|"base_reinstall"|"domain"; jobId:string;
+ options:{removeDatabase:boolean;removeStorage:boolean;releaseLicense:boolean;targetReleaseId?:string;domainAction?:string;domainMode?:string;domainName?:string};
  execute:(fresh:any)=>Promise<T>;
 }):Promise<T>{
  const {install,action,jobId,options}=input;
@@ -246,7 +246,7 @@ export async function runTrackedLifecycleMutation<T extends {installation:any}>(
   if(!licenseId)throw operationError("LICENSE_BINDING_REQUIRED","An authoritative licence binding is required.",409,false,String(operation.id));
   operation=await patchOperation(String(operation.id),{state:"authorising"});
   const result=await withExecutionLease(lease,async()=>{
-   await claimExecutionLease({action:"lifecycle",installationId:lease.installationId,licenseId,releaseId:fresh.release_id||""});
+   await claimExecutionLease({action:"lifecycle",installationId:lease.installationId,licenseId,releaseId:fresh.release_id||"",lifecycleAction:action});
    return input.execute(fresh);
   });
   if(!lease.authorized||!lease.reported||!result.installation)throw operationError("LIFECYCLE_RECEIPT_REQUIRED","Lifecycle did not establish verified completion.",409,false,String(operation.id));
