@@ -216,7 +216,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
  const exports={};
  const compiled=ts.transpileModule(read("src/lib/orbitfs-operation-recovery.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>{assert.ok(dependencies[name],name);return dependencies[name];},URLSearchParams});
- return {run:()=>exports.reconcileOperation(install,operationId),restore:()=>exports.restoreInterruptedUpdate(install,operationId),finished,writes,reads,heartbeat,reports,historyWrites,mirrorWrites,restorationClaims,restorations};
+ return {run:()=>exports.reconcileOperation(install,operationId),restore:plan=>exports.restoreInterruptedUpdate(install,operationId,plan),finished,writes,reads,heartbeat,reports,historyWrites,mirrorWrites,restorationClaims,restorations};
 }
 test("completed combined Update reconciliation verifies both current provider targets before finishing",async()=>{
  const f=recoveryFixture();
@@ -789,4 +789,26 @@ test("manual restoration retains authority if the restored inventory does not ma
  const f=manualRestorationFixture(x=>x.setObservedInventory({...x.authority.authorization.installedInventorySnapshot,componentVersions:{base:"99.0.0"}}));
  await assert.rejects(f.restore(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
  assert.equal(f.restorationClaims.length,1);assert.equal(f.finished.length,0);
+});
+
+
+test("manual restoration refuses a changed confirmed plan before claiming authority",async()=>{
+ const f=manualRestorationFixture();
+ await assert.rejects(f.restore({base:{projectId:"prj_base",previousDeploymentId:"different",candidateDeploymentId:"dpl_candidate"}}),e=>e.code==="RECOVERY_PLAN_INVALID");
+ assert.equal(f.restorationClaims.length,0);
+ assert.equal(f.restorations.length,0);
+});
+test("customer restoration confirmation is separate from read-only reconciliation and pins the exact plan",()=>{
+ const route=read("src/app/api/orbitfs/installations/[id]/operations/reconcile/route.ts");
+ const ui=read("src/app/portal/orbitfs/releases/UpdateReleaseClient.tsx");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const recovery=read("src/lib/orbitfs-operation-recovery.ts");
+ assert.match(route,/body\.confirmRestoration!==true/);
+ assert.match(route,/restoreInterruptedUpdate\(install,String\(body\.operationId\|\|""\),body\.restorationPlan\)/);
+ assert.match(ui,/restorationPlan:confirmation\?\.restorationPlan/);
+ assert.match(ledger,/\.is\("detail->>manualRecoveryClaimed",null\)/);
+ const body=recovery.slice(recovery.indexOf("export async function restoreInterruptedUpdate"));
+ assert.ok(body.indexOf("await claimManualRestoration")<body.indexOf("manualRecoveryClaimed:true"));
+ assert.ok(body.indexOf("manualRecoveryClaimed:true")<body.indexOf("await withExecutionLease"));
+ assert.ok(body.indexOf("await verifiedInstalledInventory")<body.indexOf("await finishExecutionLease"));
 });
