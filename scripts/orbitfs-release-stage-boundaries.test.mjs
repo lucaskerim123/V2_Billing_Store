@@ -515,3 +515,40 @@ test("combined Updates stage both candidates before either production promotion"
   assert.ok(body.indexOf("await heartbeatExecutionLease",deferred)<promotion);
  }
 });
+
+
+test("an interrupted stage plan reconciles a staged Base and unsubmitted Engine only with complete prior inventory",async()=>{
+ const f=restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;
+  x.local.detail.components=["base","mcp"];
+  x.local.detail.basePatchPhase="staged";
+  x.local.detail.enginePhase="not_started";
+  delete x.local.detail.engineSubmission;
+  delete x.local.detail.engineDeploymentId;
+  x.local.result=null;
+ });
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(result.operation.result.recoveredCandidates.length,2);
+ assert.equal(result.operation.result.recoveredCandidates[1].providerState,"not_started");
+ assert.equal(f.finished.length,1);
+});
+test("staged recovery cannot treat a recorded submission as never started",async()=>{
+ const f=restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;
+  x.local.detail.components=["base","mcp"];
+  x.local.detail.basePatchPhase="staged";
+  x.local.detail.enginePhase="not_started";
+ });
+ await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ assert.equal(f.finished.length,0);
+});
+test("partial promotion failure keeps exact candidate recovery handles and renews authority before mutations",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ assert.match(source,/if\(stagedBase&&!basePatchResult\)\{try\{recovery\.base=await stagedBase\.recover/);
+ assert.match(source,/if\(stagedEngine&&!engineResult\)\{try\{recovery\.engine=await stagedEngine\.recover/);
+ assert.match(source,/if\(hostId===deploymentId\)\{[\s\S]*?await commitEngineInventory/);
+ assert.match(source,/if\(production\.id!==deploymentId\)fail\("Engine promotion outcome remains uncertain"/);
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ assert.match(ledger,/\.eq\("id",id\)\.in\("state",\[\.\.\.ACTIVE_STATES\]\)/);
+});
