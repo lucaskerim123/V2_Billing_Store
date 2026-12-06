@@ -40,10 +40,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string;actio
     if(action==="base_update")throw Object.assign(new Error("Use the System Updater for existing Base installations."),{status:409,code:"SYSTEM_UPDATER_REQUIRED"});
     if(action==="deploy"&&!releaseId)throw Object.assign(new Error("Base install requires an explicit published release ID."),{status:400,code:"BASE_INSTALL_RELEASE_REQUIRED"});
     if(action==="redeploy"){
-      // Redeploy means "deploy the current published Base for this channel".
-      // Historical installation release ids are audit/rollback metadata only.
-      releaseId=undefined;
-      version=undefined;
+      // Preserve explicit request identity; the shared executor verifies the exact installed baseline.
       if(!install.vercel_project_id)throw Object.assign(new Error("The installation does not have an existing Base project to redeploy."),{status:409,code:"BASE_PROJECT_MISSING"});
     }
     if(action==="rollback"&&!reason)throw Object.assign(new Error("A rollback reason is required."),{status:400,code:"ROLLBACK_REASON_REQUIRED"});
