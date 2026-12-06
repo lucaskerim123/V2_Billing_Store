@@ -927,3 +927,30 @@ test("customer Update review distinguishes installed Engine components, licence 
  const licensed={...binding,components:{...binding.components,orbitfs_apex:true}};
  assert.equal(previewUpdateReview(r,engine,install,licensed,"stable").ready,false);
 });
+
+
+test("full Base recovery cannot select another published release or discard an active Base patch",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const body=source.slice(source.indexOf("export async function runCustomerDeployer"));
+ assert.match(body,/action==="redeploy"\|\|action==="rollback"/);
+ assert.match(body,/BASE_PATCH_RECOVERY_REQUIRED/);
+ assert.match(body,/BASE_REDEPLOY_RELEASE_MISMATCH/);
+ assert.match(body,/action==="redeploy"\?String\(install\.release_id\|\|""\):releaseId/);
+ assert.match(body,/String\(install\.release_sha256\|\|""\)\.toLowerCase\(\)/);
+ const customerRoute=read("src/app/api/orbitfs/installations/[id]/base/[action]/route.ts");
+ const legacyRoute=read("src/app/api/orbitfs/installations/[id]/deploy/route.ts");
+ assert.doesNotMatch(customerRoute,/releaseId=undefined;\s*version=undefined;/);
+ assert.doesNotMatch(legacyRoute,/releaseId=undefined;\s*version=undefined;/);
+});
+test("customer review is provider-scoped and interrupted recovery is available without an applied Update",()=>{
+ const ui=read("src/app/portal/orbitfs/releases/UpdateReleaseClient.tsx");
+ const inventory=read("src/app/api/orbitfs/installations/[id]/inventory/route.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ assert.match(ui,/inventoryReady&&compatible/);
+ assert.match(ui,/request===inventoryRequest\.current/);
+ assert.match(ui,/blockingBaseOperation&&<div className="orbitV5UpdateHint" role="status"><b>Unfinished operation/);
+ assert.match(ui,/confirmation\?\.installationId!==install\.id\|\|activeOperation\?\.id!==operationId/);
+ assert.match(ui,/response\.operation\?\.result\?\.notApplicable===true/);
+ assert.match(ledger,/notApplicable:lease\.notApplicable===true/);
+ assert.match(inventory,/baseBaselineChannel:String\(release\.channel\)/);
+});
