@@ -525,7 +525,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(!install?.id||!baseDomain.trim())return null;
     setBusy("base-domain-check");
     try{
-      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({action:"check",domain:baseDomain})}),j=await r.json().catch(()=>({}));
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({action:"check",domain:baseDomain})}),j=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(apiError(j,"Could not check that Vercel address."));
       setBaseDomainAvailability(j.availability||null);
       // Preserve exactly what the customer typed; normalization belongs to the API.
@@ -537,7 +537,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(!install?.id||!baseDomain.trim())return null;
     setBusy("base-domain-dns");
     try{
-      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({action:"dns",domain:baseDomain})}),j=await r.json().catch(()=>({}));
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({action:"dns",domain:baseDomain})}),j=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(apiError(j,"Could not load DNS requirements for this custom domain."));
       setBaseDomainDns(j.dns||null);
       return j.dns||null;
@@ -551,7 +551,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(!install?.id||!baseDomain.trim())return null;
     setBusy("base-domain-verify");
     try{
-      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({action:"verify",domain:baseDomain})}),j=await r.json().catch(()=>({}));
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({action:"verify",domain:baseDomain})}),j=await r.json().catch(()=>({}));
       if(!r.ok){
         if(j.dns)setBaseDomainDns(j.dns);
         throw new Error(apiError(j,"Vercel could not verify this custom domain yet."));
@@ -585,7 +585,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     }
     setBusy("base-domain-save");
     try{
-      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({action:"save",mode:baseDomainMode,domain:baseDomainMode==="generated"?null:baseDomain})}),j=await r.json().catch(()=>({}));
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({action:"save",mode:baseDomainMode,domain:baseDomainMode==="generated"?null:baseDomain})}),j=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(apiError(j,"Could not update the Base domain."));
       if(j.installation)setD((current:any)=>current?({...current,installations:(current.installations||[]).map((x:any)=>x.id===j.installation.id?j.installation:x)}):current);
       const state=j.domain||null;
