@@ -143,8 +143,8 @@ export type MasterDeploymentResult={
 function operationKind(input:any){
   return input.action==="lifecycle"?"lifecycle":input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
 }
-async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish",extra:Record<string,unknown>={}){
-  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,lifecycleAction:lease.lifecycleAction,...extra})},"deployer");
+async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish"|"restore_claim",extra:Record<string,unknown>={}){
+  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,lifecycleAction:lease.lifecycleAction,recoveryToken:lease.recoveryToken,...extra})},"deployer");
   if(result?.ok!==true||String(result?.operation?.operation_id||"")!==lease.operationId||String(result?.operation?.installation_id||"")!==lease.installationId||String(result?.operation?.license_id||"")!==lease.licenseId)throw Object.assign(new Error("License Manager did not confirm exact operation ownership."),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
   return result.operation;
 }
@@ -167,6 +167,11 @@ export async function claimExecutionLease(input:any){
     lease.acquired=true;
   }
   return lease;
+}
+export async function claimManualRestoration(lease:ExecutionLease,restorationPlan:Record<string,unknown>,expectedHeartbeatAt:string){
+ if(!lease.recoveryToken||!lease.acquired||!lease.authorized)throw Object.assign(new Error("Exact stale operation identity is required"),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
+ const operation=await operationRequest(lease,"restore_claim",{restorationPlan,expectedHeartbeatAt});
+ if(operation?.authorization?.recoveryFence?.token!==lease.recoveryToken)throw Object.assign(new Error("License Manager did not confirm the restoration fence"),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
 }
 export async function heartbeatExecutionLease(lease:ExecutionLease){
   if(lease.acquired)await operationRequest(lease,"heartbeat");
