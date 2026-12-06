@@ -1438,7 +1438,7 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
       panelResult={vercel_deployment_id:previousDeploymentId,deployment_url:restoredUrl||(restored?.url?"https://"+String(restored.url).replace(/^https?:\/\//,""):install.deployment_url||null)};
     }
     const completedAt=new Date().toISOString();
-    const rolledBackUpdate={...applied,rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
+    const rolledBackUpdate={...applied,rollbackOperationId:currentExecutionLease()?.operationId||null,rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
     const metadata={
       ...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),
       appliedUpdate:null,
@@ -1466,7 +1466,7 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
     if(history.error)throw history.error;
     const restoredEngineVersions=engineResult?.componentVersions&&typeof engineResult.componentVersions==="object"?engineResult.componentVersions:{};
     const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?install.release_version:(restoredEngineVersions?.[component]||engineResult?.restoredVersion||"")),status:"installed"}]));
-    await masterExecuteDeployment({action:"rollback",rollbackScope:"update",phase:"completed",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,deploymentId:panelResult?.vercel_deployment_id||engineResult?.deploymentId||null,deploymentUrl:panelResult?.deployment_url||engineResult?.hostUrl||null,projectId:install.vercel_project_id,projectName:install.vercel_project_name,componentState:restoredComponentState,components:restoredComponentState});
+    await masterExecuteDeployment({action:"rollback",rollbackScope:"update",phase:"completed",releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel,productVersion:String(install.release_version||""),previousVersion:releaseVersion,deploymentId:panelResult?.vercel_deployment_id||engineResult?.deploymentId||null,deploymentUrl:panelResult?.deployment_url||engineResult?.hostUrl||null,projectId:panelResult?install.vercel_project_id:install.metadata?.updaterConnection?.engineProjectId,projectName:panelResult?install.vercel_project_name:install.metadata?.updaterConnection?.engineProjectName,componentState:restoredComponentState,components:restoredComponentState});
     await event(data,"update.rollback.completed","ok",`OrbitFS Update ${releaseVersion} rolled back`,{releaseId,components,reason:rollbackReason,engine:engineResult,panel:panelResult,databaseMigrations:"retained-forward-compatible"});
     return data;
   }catch(error){
@@ -1692,7 +1692,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       const componentVersions=Object.fromEntries(components.map(component=>[component,String(declaredComponentVersions?.[component]||release.version||"")]));
       const componentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(componentVersions?.[component]||""),status:"installed"}]));
       const updateState={
-        version:String(release.version),releaseId:String(release.id),sha256:parsed.artifactSha256,
+        version:String(release.version),releaseId:String(release.id),sha256:parsed.artifactSha256,operationId:currentExecutionLease()?.operationId||null,
         sourceCommit:String(bundle.sourceCommit||expectedSource(release)||""),channel:requestedChannel,
         components,releaseComponents:bundleComponents,skippedComponents,componentVersions,
         componentPlan:deploymentAuthorization?.componentPlan||null,appliedAt,
@@ -1743,7 +1743,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       if(history.error)throw history.error;
       const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
       const customer=customerResult.data||null;
-      await masterExecuteDeployment({action:"update",phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,baseVersion:String(install.release_version||""),productVersion:String(install.release_version||""),previousVersion:install.release_version||null,deploymentId:historyDeploymentId,deploymentUrl:historyDeploymentUrl,projectId:install.vercel_project_id,projectName:install.vercel_project_name,componentState,components:componentState,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
+      await masterExecuteDeployment({action:"update",phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,baseVersion:String(install.release_version||""),productVersion:String(install.release_version||""),previousVersion:install.release_version||null,deploymentId:historyDeploymentId,deploymentUrl:historyDeploymentUrl,projectId:basePatchResult?install.vercel_project_id:verifiedEngineConnection?.engineProjectId,projectName:basePatchResult?install.vercel_project_name:verifiedEngineConnection?.engineProjectName,componentState,components:componentState,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
       await event(data,"update.completed","ok",`OrbitFS Update ${release.version} applied to the existing deployment`,updateState);
       return data;
     }catch(updateError){
