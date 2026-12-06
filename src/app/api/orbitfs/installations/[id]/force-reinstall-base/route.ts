@@ -89,6 +89,9 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const previousProjectId=String(install.vercel_project_id||"").trim()||null;
     const previousKeyHint=String(binding.license_key_last4||"").trim()?`••••${String(binding.license_key_last4).trim()}`:null;
 
+    const currentProject=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(previousProjectId))}`);
+    const currentDeployment=await vercelApi(String(install.auth_user_id),`/v13/deployments/${encodeURIComponent(String(install.vercel_deployment_id))}`);
+    if(String(currentProject?.id||"")!==previousProjectId||String(currentDeployment?.projectId||"")!==previousProjectId||String(currentDeployment?.id||currentDeployment?.uid||"")!==String(install.vercel_deployment_id))throw Object.assign(new Error("The registered Base project and deployment could not be verified. No licence was released."),{status:409,code:"BASE_PROJECT_MISMATCH"});
     const authorityStart=await masterInstallationLifecycle({
       action:"base_reinstall",
       phase:"authorize",
