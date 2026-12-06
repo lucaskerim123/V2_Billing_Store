@@ -894,6 +894,10 @@ export async function verifiedInstalledInventory(install:any){
   if(String(base?.id||base?.uid||"")!==baseDeploymentId||String(base?.projectId||"")!==baseProjectId||String(base?.readyState||base?.state||"").toUpperCase()!=="READY")fail("The registered Base deployment is not ready in its recorded project",409,"BASE_INVENTORY_UNVERIFIED");
   const baseProject=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(baseProjectId));
   if(String(baseProject?.id||"")!==baseProjectId||String(baseProject?.targets?.production?.id||baseProject?.targets?.production?.uid||"")!==baseDeploymentId)fail("The registered Base deployment is not the current provider production target",409,"BASE_PRODUCTION_CHANGED");
+  const chain=Array.isArray(install.metadata?.baseUpdater?.patchChain)?install.metadata.baseUpdater.patchChain:[];
+  const baseVersion=String(chain.at(-1)?.version||install.release_version||"").trim();
+  if(compareOrbitReleaseVersions(baseVersion,baseVersion)===null)fail("Installed Base version is unavailable",409,"INSTALLED_COMPONENT_VERSION_REQUIRED");
+  const componentVersions:Record<string,string>={base:baseVersion};
   const state=await selectedEngineHostState(install,true);
   const addons=await selectedInstalledAddons(install);
   const connection=install.metadata?.updaterConnection;
@@ -901,14 +905,21 @@ export async function verifiedInstalledInventory(install:any){
   if(state?.pendingDeploymentId||state?.pendingReleaseId)fail("An Engine deployment or submission is pending; reconcile before updating",409,"ENGINE_OPERATION_PENDING");
   if(!registeredProject&&!registeredDeployment){
     if(addons.length||connection?.engineProjectId)fail("Engine inventory is inconsistent with the registered customer state",409,"ENGINE_INVENTORY_UNVERIFIED");
-    return {base:true,baseProjectId,baseDeploymentId,engineHost:false,addons:[] as string[]};
+    return {base:true,baseProjectId,baseDeploymentId,engineHost:false,addons:[] as string[],componentVersions};
   }
   if(!registeredProject||!registeredDeployment)fail("Engine project or deployment identity is incomplete",409,"ENGINE_INVENTORY_UNVERIFIED");
   const engine=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(registeredDeployment));
   if(String(engine?.id||engine?.uid||"")!==registeredDeployment||String(engine?.projectId||"")!==registeredProject||String(engine?.readyState||engine?.state||"").toUpperCase()!=="READY"||!verifiedInnerDeployment(engine,String(install.installation_id)))fail("The registered Engine deployment provenance or readiness could not be verified",409,"ENGINE_INVENTORY_UNVERIFIED");
   const production=await productionEngineDeployment(install,registeredProject);
   if(production.id!==registeredDeployment)fail("The registered Engine deployment is not the current provider production target",409,"ENGINE_PRODUCTION_CHANGED");
-  return {base:true,baseProjectId,baseDeploymentId,engineHost:true,engineProjectId:registeredProject,engineDeploymentId:registeredDeployment,addons};
+  const active=(await readEngineSetting(install,"updates.active_release"))?.engine;
+  if(active&&String(active.deploymentId||"")===registeredDeployment&&String(active.releaseId||"")===String(state?.releaseId||"")){
+    for(const component of ["engine-shared",...addons]){
+      const version=active.componentVersions?.[component];
+      if(typeof version==="string"&&compareOrbitReleaseVersions(version,version)!==null)componentVersions[component]=version;
+    }
+  }
+  return {base:true,baseProjectId,baseDeploymentId,engineHost:true,engineProjectId:registeredProject,engineDeploymentId:registeredDeployment,addons,componentVersions};
 }
 async function verifiedSelectedEngineHostUrl(install:any,state:any,projectId:string,projectName:string,deploymentId:string|null){
   const selected=normalizedHttpsOrigin(state?.hostUrl);
@@ -1147,7 +1158,6 @@ async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,
   const priorHost={releaseId:host.releaseId,releaseVersion:host.releaseVersion,releaseChannel:host.releaseChannel,releaseSha256:host.releaseSha256,releaseSourceCommit:host.releaseSourceCommit,releaseFileCount:host.releaseFileCount,distribution:host.distribution,updaterConnected:host.updaterConnected,updaterProvider:host.updaterProvider,updaterProtocol:host.updaterProtocol,deploymentId:previousDeploymentId,deploymentUrl:host.deploymentUrl};
   const previousEngine={version:prior.version,releaseId:prior.releaseId,sha256:prior.sha256,sourceCommit:prior.sourceCommit,components:prior.components,componentVersions:prior.componentVersions,fileInventory:prior.fileInventory,deploymentId:previousDeploymentId,activatedAt:prior.activatedAt};
   const checkpoint={format:"orbitfs-billing-engine-checkpoint-v1",operationId:lease.operationId,installationId:String(install.installation_id),projectId,previousDeploymentId,releaseId:String(release.id),components,previousEngine,previousHost:priorHost,candidateDeploymentId:null,phase:"prepared",createdAt:new Date().toISOString()};
-  await writeEngineCheckpoint(install,lease.operationId,checkpoint);
   return {host,hostUrl,projectId,projectName:String(project.name),previousDeploymentId,files,componentVersions,checkpoint};
 }
 async function signedEngineHealth(install:any,url:string,projectId:string){
@@ -1187,6 +1197,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   const {host,hostUrl,projectId,projectName,previousDeploymentId,files,componentVersions,checkpoint}=prepared;
   const initial=await productionEngineDeployment(install,projectId);
   if(initial.id!==previousDeploymentId)fail("Engine production changed after authorization",409,"ENGINE_PRODUCTION_CHANGED");
+  await writeEngineCheckpoint(install,lease.operationId,checkpoint);
   const uploaded=await uploadVercelDeploymentFiles(String(install.auth_user_id),files);
   const metadataEnv={ORBITFS_APP_VERSION:String(release.version),ORBITFS_ENGINE_RELEASE_ID:String(release.id),ORBITFS_RELEASE_CHANNEL:channel,ORBITFS_UPDATE_CHANNEL:channel,ORBITFS_BASE_VERSION:String(install.release_version)};
   if(!progress)fail("Engine update requires a durable operation progress recorder",409,"OPERATION_CONTEXT_REQUIRED");
@@ -1206,7 +1217,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   await progress!("deploying",{enginePhase:"building",engineProjectId:projectId,engineDeploymentId:deploymentId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
   await waitForReady(String(install.auth_user_id),deploymentId);
   const ready=await verifyEngineDeployment(install,deploymentId,projectId);
-  if(String(ready.target||"")!=="production"||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Engine candidate did not pass production build validation",409,"ENGINE_STAGING_UNVERIFIED");
+  if(String(ready.target||"")!=="production"||String(ready.meta?.orbitfsOperationId||"")!==lease.operationId||String(ready.meta?.orbitfsInstallationId||"")!==String(install.installation_id)||String(ready.meta?.orbitfsReleaseId||"")!==String(release.id)||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Engine candidate did not match the exact operation or pass production build validation",409,"ENGINE_STAGING_UNVERIFIED");
   if((await productionEngineDeployment(install,projectId)).id!==previousDeploymentId)fail("The Engine candidate changed production before explicit promotion",409,"ENGINE_STAGING_UNVERIFIED");
   const deploymentUrl=normalizedHttpsOrigin("https://"+String(ready.url||"").replace(/^https?:\/\//,""));
   if(!deploymentUrl||!new URL(deploymentUrl).hostname.endsWith(".vercel.app"))fail("Engine staged deployment URL is invalid",409,"ENGINE_STAGING_UNVERIFIED");
@@ -1459,7 +1470,8 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
     }
     const completedAt=new Date().toISOString();
     const restoredEngineVersions=engineResult?.componentVersions&&typeof engineResult.componentVersions==="object"?engineResult.componentVersions:{};
-    const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?install.release_version:(restoredEngineVersions?.[component]||engineResult?.restoredVersion||"")),status:"installed"}]));
+    const restoredComponentState=Object.fromEntries(components.map((component:string)=>[component,{version:String(component==="base"?(activeBasePatchChain.at(-2)?.version||install.release_version):(restoredEngineVersions?.[component]||"")),status:"installed"}]));
+    if(Object.values(restoredComponentState).some(value=>compareOrbitReleaseVersions(value.version,value.version)===null))fail("Restored component version is not recorded",409,"UPDATE_ROLLBACK_VERSION_UNVERIFIED");
     const rolledBackUpdate={...applied,receiptRecoveryVersion:1,rollbackOperationId:currentExecutionLease()?.operationId||null,restoredComponentVersions:Object.fromEntries(Object.entries(restoredComponentState).map(([component,value])=>[component,value.version])),rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
     const metadata={
       ...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),
@@ -1626,10 +1638,24 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     const pinnedVersions=deploymentAuthorization?.componentPlan?.targetComponentVersions;
     if(pinnedVersions&&(Object.keys(pinnedVersions).length!==components.length||components.some(component=>typeof bundle.componentVersions?.[component]!=="string"||pinnedVersions[component]!==bundle.componentVersions[component])))fail("Update component versions differ from the exact authority snapshot",409,"UPDATE_AUTHORITY_VERSION_MISMATCH");
     const pinnedInventory=deploymentAuthorization?.componentPlan?.installedInventorySnapshot;
+    const verified=await verifiedInstalledInventory(install);
     if(pinnedInventory){
-      const verified=await verifiedInstalledInventory(install);
-      const canonical=(value:any)=>JSON.stringify(Object.entries({...value,addons:[...(value.addons||[])].sort()}).sort(([a],[b])=>a.localeCompare(b)));
-      if(canonical(pinnedInventory)!==canonical(verified))fail("Installed provider inventory differs from the exact authority snapshot",409,"UPDATE_INVENTORY_CHANGED");
+      const canonical=(value:any)=>JSON.stringify(Object.entries({...value,addons:[...(value.addons||[])].sort(),...(value.componentVersions?{componentVersions:Object.entries(value.componentVersions).sort(([a],[b])=>a.localeCompare(b))}:{})}).sort(([a],[b])=>a.localeCompare(b)));
+      // Older authority servers do not yet echo the version inventory.
+      const observed=pinnedInventory.componentVersions?verified:Object.fromEntries(Object.entries(verified).filter(([key])=>key!=="componentVersions"));
+      if(canonical(pinnedInventory)!==canonical(observed))fail("Installed provider inventory differs from the exact authority snapshot",409,"UPDATE_INVENTORY_CHANGED");
+    }
+    for(const component of components){
+      const previous=verified.componentVersions[component],next=bundle.componentVersions?.[component];
+      if(!previous||compareOrbitReleaseVersions(previous,previous)===null)fail("Installed component version is unavailable: "+component,409,"INSTALLED_COMPONENT_VERSION_REQUIRED");
+      const comparison=compareOrbitReleaseVersions(next,previous);
+      if(comparison===null)fail("Approved component version is invalid: "+component,422,"UPDATE_COMPONENT_VERSION_REQUIRED");
+      if(comparison<0)fail("Forward Updates cannot downgrade "+component+" from "+previous+" to "+next,409,"UPDATE_COMPONENT_DOWNGRADE_FORBIDDEN");
+    }
+    const compatibilityChannel=String(bundle.baseCompatibilityChannel||"").trim().toLowerCase();
+    if(compatibilityChannel){
+      const installedBaseRelease=await exactRelease(String(install.release_id||""));
+      if(String(installedBaseRelease.channel||"").toLowerCase()!==compatibilityChannel)fail("Installed Base release is not in the required compatibility channel",409,"BASE_COMPATIBILITY_CHANNEL_MISMATCH");
     }
     if(deploymentAuthorization?.notApplicable===true||!components.length){
       await event(install,"update.skipped","ok",`OrbitFS Update ${release.version} has no applicable targets for this installation`,{releaseId:release.id,releaseComponents:bundleComponents,skippedComponents,componentPlan:deploymentAuthorization?.componentPlan||null});
