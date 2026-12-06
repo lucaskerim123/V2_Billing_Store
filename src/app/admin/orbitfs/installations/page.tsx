@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import {useEffect,useMemo,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import {createClient} from "@/lib/supabase";
 import {usePermissions} from "@/lib/usePermissions";
 import V6ConfirmDialog from "@/components/V6ConfirmDialog";
 
 type Installation=any;
+type RegistryScope="current"|"released";
+const registryKey=(item:Installation)=>String(item?.installation_id||"")+":"+String(item?.license_id||"");
 
 function displayVersion(value:any){
   const raw=String(value||"").trim();
@@ -37,6 +39,8 @@ export default function InstallationsPage(){
   const sb=useMemo(()=>createClient(),[]);
   const {can}=usePermissions();
   const [items,setItems]=useState<Installation[]>([]);
+  const [scope,setScope]=useState<RegistryScope>("current");
+  const loadRequest=useRef(0);
   const [loading,setLoading]=useState(true);
   const [checking,setChecking]=useState(false);
   const [message,setMessage]=useState("");
@@ -46,36 +50,45 @@ export default function InstallationsPage(){
   const [selectedId,setSelectedId]=useState("");
   const [lockTarget,setLockTarget]=useState<Installation|null>(null);
   const [unlockTarget,setUnlockTarget]=useState<Installation|null>(null);
+  const [removeTarget,setRemoveTarget]=useState<Installation|null>(null);
+  const [removeReason,setRemoveReason]=useState("");
   const [lockReason,setLockReason]=useState("");
   const [busyId,setBusyId]=useState<string|null>(null);
   const [fetchedAt,setFetchedAt]=useState<string|null>(null);
 
-  async function load(kind:"initial"|"manual"="manual"){
+  async function load(kind:"initial"|"manual"="manual",requestedScope:RegistryScope=scope){
+    const request=++loadRequest.current;
     if(kind==="manual"){setChecking(true);setMessage("");setError("")}
     else setLoading(true);
     try{
       const {data:{session}}=await sb.auth.getSession();
       if(!session?.access_token)throw new Error("Administrator session expired.");
-      const response=await fetch("/api/admin/orbitfs/installations",{headers:{authorization:`Bearer ${session.access_token}`},cache:"no-store"});
+      const response=await fetch("/api/admin/orbitfs/installations?scope="+encodeURIComponent(requestedScope),{headers:{authorization:`Bearer ${session.access_token}`},cache:"no-store"});
       const data=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(data?.error||"Could not load installations.");
+      if(request!==loadRequest.current)return;
+      if(data.scope!==requestedScope)throw new Error("Registry scope response did not match the requested view.");
       const rows=Array.isArray(data.installations)?data.installations:[];
       setItems(rows);
       setFetchedAt(data.fetched_at||new Date().toISOString());
-      setSelectedId(current=>rows.some((row:any)=>String(row.installation_id)===current)?current:String(rows[0]?.installation_id||""));
-      if(kind==="manual")setMessage(`Check complete. ${rows.length} current installation${rows.length===1?"":"s"} found.`);
+      setSelectedId(current=>rows.some((row:any)=>registryKey(row)===current)?current:rows[0]?registryKey(rows[0]):"");
+      if(kind==="manual")setMessage(`Check complete. ${rows.length} ${requestedScope==="released"?"released record":"current installation"}${rows.length===1?"":"s"} found.`);
     }catch(error:any){
-      setError(error?.message||"Could not load installations.");
+      if(request===loadRequest.current)setError(error?.message||"Could not load installations.");
     }finally{
-      setLoading(false);
-      setChecking(false);
+      if(request===loadRequest.current){setLoading(false);setChecking(false);}
     }
   }
 
-  useEffect(()=>{void load("initial")},[]);
+  useEffect(()=>{void load("initial",scope)},[scope]);
+
+  function switchScope(next:RegistryScope){
+    if(next===scope||busyId)return;
+    ++loadRequest.current;setItems([]);setSelectedId("");setFilter("all");setError("");setMessage("");setLoading(true);setScope(next);
+  }
 
   async function setLock(item:Installation,action:"lock"|"unlock",reason?:string){
-    setBusyId(item.installation_id);setMessage("");setError("");
+    setBusyId(registryKey(item));setMessage("");setError("");
     try{
       const {data:{session}}=await sb.auth.getSession();
       if(!session?.access_token)throw new Error("Administrator session expired.");
@@ -93,7 +106,7 @@ export default function InstallationsPage(){
       if(!response.ok)throw new Error(data?.error||`Could not ${action} deployment.`);
       const authority=data?.result?.installation||data?.result?.result?.installation||null;
       setItems(current=>current.map(row=>{
-        if(row.installation_id!==item.installation_id)return row;
+        if(registryKey(row)!==registryKey(item))return row;
         return {...row,deployment_lock:{
           ...row.deployment_lock,
           locked:action==="lock",
@@ -110,6 +123,23 @@ export default function InstallationsPage(){
     }finally{setBusyId(null)}
   }
 
+  const canRemove=(item:Installation)=>Boolean(can("licenses.manage")&&item?.authority_status==="released"&&item.license_id&&item.installation_id&&item.deployment_lock?.locked===false&&item.operation_active===false);
+  async function removeRegistryRecord(item:Installation,reason:string){
+    if(!canRemove(item)||!reason.trim()||busyId)return;
+    setBusyId(registryKey(item));setMessage("");setError("");
+    try{
+      const {data:{session}}=await sb.auth.getSession();
+      if(!session?.access_token)throw new Error("Administrator session expired.");
+      const response=await fetch("/api/admin/orbitfs/installations",{method:"POST",headers:{authorization:`Bearer ${session.access_token}`,"content-type":"application/json"},body:JSON.stringify({action:"delete",installation_id:item.installation_id,license_id:item.license_id,reason:reason.trim(),confirmRemoval:true})});
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok||data?.ok!==true)throw new Error(data?.error||"License Manager did not confirm registry removal.");
+      setItems(current=>current.filter(row=>registryKey(row)!==registryKey(item)));
+      setRemoveTarget(null);setRemoveReason("");
+      await load("manual","released");
+      setMessage("License Manager removed the released registry record. Infrastructure and audit history remain preserved.");
+    }catch(error:any){setError(error?.message||"Registry removal was not confirmed. Refresh released records before retrying.");}
+    finally{setBusyId(null);}
+  }
   const filtered=items.filter(item=>{
     const hay=[
       item.customer?.name,item.customer?.customer_number,item.customer?.id,item.customer?.email,
@@ -124,7 +154,7 @@ export default function InstallationsPage(){
     return true;
   });
 
-  const selected=filtered.find(item=>String(item.installation_id)===selectedId)||filtered[0]||null;
+  const selected=filtered.find(item=>registryKey(item)===selectedId)||filtered[0]||null;
   const lockedCount=items.filter(item=>item.deployment_lock?.locked).length;
   const deployerCount=items.filter(item=>item.deployment_source==="deployer").length;
   const externalCount=items.filter(item=>item.deployment_source==="external").length;
@@ -136,10 +166,11 @@ export default function InstallationsPage(){
       <div>
         <p className="eyebrow">ORBITFS CONTROL · INSTALLATIONS</p>
         <h1>Installations</h1>
-        <p className="muted">Current customer installations projected from License Manager. Billing presents operational controls without becoming deployment authority.</p>
+        <p className="muted">Customer installation registry projected from License Manager. Released records can be removed from the registry without changing customer infrastructure or retained history.</p>
       </div>
       <div className="orbitReferenceHeroActions">
-        <button className="secondary" type="button" onClick={()=>void load("manual")} disabled={checking}>{checking?"Checking…":"Check for changes"}</button>
+        <button className="secondary" type="button" onClick={()=>switchScope(scope==="released"?"current":"released")} disabled={checking||Boolean(busyId)}>{scope==="released"?"Current installations":"Released registry"}</button>
+        <button className="secondary" type="button" onClick={()=>void load("manual")} disabled={checking||Boolean(busyId)}>{checking?"Checking…":"Check for changes"}</button>
       </div>
     </header>
 
@@ -147,7 +178,7 @@ export default function InstallationsPage(){
     {message&&<div className="orbitReferenceNotice" role="status"><b>Updated</b><span>{message}</span></div>}
 
     <section className="orbitInstallationStats">
-      <article><span>Current installations</span><b>{items.length}</b><small>Active/current authority records</small></article>
+      <article><span>{scope==="released"?"Released records":"Current installations"}</span><b>{items.length}</b><small>{scope==="released"?"Most recent released authority records":"Active/current authority records"}</small></article>
       <article><span>Deployer managed</span><b>{deployerCount}</b><small>Billing deployer execution path</small></article>
       <article><span>External / manual</span><b>{externalCount}</b><small>Authority bindings outside Billing deployer</small></article>
       <article><span>Deploy locked</span><b>{lockedCount}</b><small>License Manager enforced locks</small></article>
@@ -155,21 +186,21 @@ export default function InstallationsPage(){
 
     <section className="orbitInstallationToolbar">
       <label><span>Search installations</span><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Customer, installation ID, IP, domain, project…"/></label>
-      <label><span>View</span><select value={filter} onChange={event=>setFilter(event.target.value as any)}><option value="all">Current installations</option><option value="locked">Deploy locked</option><option value="attention">Needs attention</option></select></label>
+      <label><span>View</span><select value={filter} onChange={event=>setFilter(event.target.value as any)}><option value="all">{scope==="released"?"Released registry":"Current installations"}</option><option value="locked">Deploy locked</option><option value="attention">Needs attention</option></select></label>
       <div><span>LAST CHECK</span><b>{fetchedAt?displayDate(fetchedAt):"Not recorded"}</b><small>{filtered.length} shown</small></div>
     </section>
 
     {filtered.length?<div className="orbitReferenceSplit orbitInstallationWorkspace">
       <aside className="orbitReferenceRail orbitInstallationRail">
-        <div className="orbitReferenceRailHead"><div><b>Current installations</b><span>{filtered.length} matching this view</span></div><small>Select one installation to inspect runtime, projects and authority controls.</small></div>
+        <div className="orbitReferenceRailHead"><div><b>{scope==="released"?"Released registry":"Current installations"}</b><span>{filtered.length} matching this view</span></div><small>Select one installation to inspect runtime, projects and authority controls.</small></div>
         <div className="orbitReferenceRailList">
           {filtered.map(item=>{
             const customerName=item.customer?.name||item.customer?.email||item.customer?.customer_number||"Unmatched customer";
             const locked=item.deployment_lock?.locked===true;
             const attention=Boolean(item.authority_error||item.runtime?.last_error||String(item.runtime?.health||"").toLowerCase()==="unhealthy");
-            const active=String(item.installation_id)===String(selected?.installation_id);
-            return <button type="button" key={item.installation_id} className={"orbitReferenceRailCard orbitInstallationChoice "+(active?"active":"")} onClick={()=>setSelectedId(String(item.installation_id))}>
-              <div className="orbitReferenceRailCardTop"><b>{customerName}</b><span className={"orbitMiniState "+(locked?"suspended":attention?"":"live")}>{locked?"Locked":attention?"Attention":"Current"}</span></div>
+            const active=registryKey(item)===registryKey(selected);
+            return <button type="button" key={registryKey(item)} className={"orbitReferenceRailCard orbitInstallationChoice "+(active?"active":"")} onClick={()=>setSelectedId(registryKey(item))}>
+              <div className="orbitReferenceRailCardTop"><b>{customerName}</b><span className={"orbitMiniState "+(locked?"suspended":attention?"":"live")}>{locked?"Locked":scope==="released"?"Released":attention?"Attention":"Current"}</span></div>
               <small>{shortId(item.installation_id)}</small>
               <div className="orbitReferenceRailMeta"><span>{displayVersion(item.versions?.base)}</span><span>{item.versions?.channel||"No channel"}</span><span>{item.deployment_source==="external"?"External":"Deployer"}</span></div>
             </button>
@@ -189,8 +220,8 @@ export default function InstallationsPage(){
           return <>
             <div className="orbitReferenceWorkspaceHead orbitInstallationHead">
               <div>
-                <p className="eyebrow">{item.deployment_source==="external"?"EXTERNAL / MANUAL":"DEPLOYER MANAGED"}</p>
-                <div className="orbitReferenceTitleLine"><h2>{customerName}</h2><span className={"orbitMiniState "+(locked?"suspended":attention?"":"live")}>{locked?"Deploy locked":attention?"Needs attention":String(item.runtime?.state||"ready").replaceAll("_"," ")}</span></div>
+                <p className="eyebrow">{scope==="released"?"RELEASED REGISTRY RECORD":item.deployment_source==="external"?"EXTERNAL / MANUAL":"DEPLOYER MANAGED"}</p>
+                <div className="orbitReferenceTitleLine"><h2>{customerName}</h2><span className={"orbitMiniState "+(locked?"suspended":attention?"":"live")}>{locked?"Deploy locked":scope==="released"?"Released":attention?"Needs attention":String(item.runtime?.state||"ready").replaceAll("_"," ")}</span></div>
                 <p>{item.customer?.customer_number||"No customer number"} · installation <code>{shortId(item.installation_id)}</code></p>
               </div>
               <div className="orbitReferenceActions">
@@ -244,6 +275,7 @@ export default function InstallationsPage(){
                 <div><span>Last operation</span><b>{item.runtime?.last_operation||"—"}</b></div>
                 <div><span>Deployment count</span><b>{item.runtime?.deployment_count??"—"}</b></div>
               </div>
+              {scope==="released"&&<div className="orbitReferenceNotice"><b>Registry-only removal</b><span>{item.operation_active!==false?"An active operation exists or its state cannot be verified. Removal is blocked.":locked?"Unlock this released record before removal.":"Removal retains customer infrastructure, licence history and audit events. The released installation identity cannot be reused."}</span></div>}
               <div className="orbitInstallationActions">
                 {engineUrl&&<a className="buttonlink secondary" href={engineUrl} target="_blank" rel="noreferrer">Open Engine ↗</a>}
                 {!can("licenses.manage")
@@ -251,8 +283,8 @@ export default function InstallationsPage(){
                   :!item.license_id
                     ?<button className="secondary" disabled title="License Manager has not returned an authoritative activation for this installation">Lock unavailable until authority links</button>
                     :locked
-                      ?<button type="button" onClick={()=>setUnlockTarget(item)} disabled={busyId===item.installation_id}>{busyId===item.installation_id?"Unlocking…":"Unlock deployment"}</button>
-                      :<button type="button" className="danger" onClick={()=>{setLockTarget(item);setLockReason("")}} disabled={busyId===item.installation_id}>Lock deployment</button>}
+                      ?<button type="button" onClick={()=>setUnlockTarget(item)} disabled={busyId===registryKey(item)}>{busyId===registryKey(item)?"Unlocking…":"Unlock deployment"}</button>
+                      :scope==="released"?<button type="button" className="danger" disabled={!canRemove(item)||Boolean(busyId)} onClick={()=>{setRemoveTarget(item);setRemoveReason("")}}>Remove registry record</button>:<button type="button" className="danger" onClick={()=>{setLockTarget(item);setLockReason("")}} disabled={Boolean(busyId)}>Lock deployment</button>}
               </div>
             </section>
           </>
@@ -272,6 +304,20 @@ export default function InstallationsPage(){
       onConfirm={()=>{if(lockTarget)void setLock(lockTarget,"lock",lockReason)}}
     >
       <label className="v6ConfirmReason"><span>Required reason</span><textarea rows={4} value={lockReason} onChange={event=>setLockReason(event.target.value)} placeholder="Reason for the deployment lock"/></label>
+    </V6ConfirmDialog>
+
+    <V6ConfirmDialog
+      open={Boolean(removeTarget)}
+      title="Remove released installation from registry?"
+      description={"Installation "+String(removeTarget?.installation_id||"")+" · Licence "+String(removeTarget?.license_id||"")+". License Manager must confirm the record is released, unlocked and has no active operation. Customer infrastructure, data and history will remain. The released identity cannot be reused."}
+      confirmLabel="Remove registry record"
+      danger
+      busy={Boolean(busyId)}
+      confirmDisabled={!removeReason.trim()||!canRemove(removeTarget)}
+      onCancel={()=>{setRemoveTarget(null);setRemoveReason("")}}
+      onConfirm={()=>{if(removeTarget)void removeRegistryRecord(removeTarget,removeReason)}}
+    >
+      <label className="v6ConfirmReason"><span>Required removal reason</span><textarea rows={4} maxLength={500} value={removeReason} onChange={event=>setRemoveReason(event.target.value)} placeholder="Reason for removing this released registry record"/></label>
     </V6ConfirmDialog>
 
     <V6ConfirmDialog
