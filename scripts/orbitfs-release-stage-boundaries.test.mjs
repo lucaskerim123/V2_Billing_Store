@@ -552,3 +552,22 @@ test("partial promotion failure keeps exact candidate recovery handles and renew
  const ledger=read("src/lib/orbitfs-base-operations.ts");
  assert.match(ledger,/\.eq\("id",id\)\.in\("state",\[\.\.\.ACTIVE_STATES\]\)/);
 });
+
+
+test("domain routing and health synchronization use exact current production and never adopt unrelated aliases",()=>{
+ const route=read("src/app/api/orbitfs/installations/[id]/domain/route.ts");
+ const deployment=read("src/lib/orbitfs-deployment.ts");
+ const ui=read("src/app/portal/orbitfs/base/BaseManagementClient.tsx");
+ const domain=route.slice(route.indexOf("async function domainState"),route.indexOf("async function checkAlias"));
+ assert.match(domain,/productionVerified/);
+ assert.match(domain,/alias\?\.deploymentId/);
+ assert.match(domain,/dns\?\.configured&&dns\?\.configError===null/);
+ assert.match(domain,/providerDrift:state\.verified&&!providerVerified/);
+ const sync=deployment.slice(deployment.indexOf("export async function syncDeployment"));
+ assert.match(sync,/project\?\.targets\?\.production\?\.id/);
+ assert.match(sync,/order\("created_at",\{ascending:false\}\)\.limit\(1\)/);
+ assert.match(sync,/\.eq\("vercel_deployment_id",install\.vercel_deployment_id\)/);
+ assert.match(deployment,/currentProjectId&&currentProjectId!==projectId/);
+ assert.match(deployment,/preference\.verified&&selected/);
+ assert.match(ui,/baseDomainState\?\.providerDrift===true/);
+});
