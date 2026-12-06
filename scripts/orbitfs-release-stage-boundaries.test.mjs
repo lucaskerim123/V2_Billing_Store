@@ -812,3 +812,74 @@ test("customer restoration confirmation is separate from read-only reconciliatio
  assert.ok(body.indexOf("manualRecoveryClaimed:true")<body.indexOf("await withExecutionLease"));
  assert.ok(body.indexOf("await verifiedInstalledInventory")<body.indexOf("await finishExecutionLease"));
 });
+
+
+function manualExecutorFixture({engine=false,change}={}){
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const start=source.indexOf("export async function prepareManualUpdateRestoration"),end=source.indexOf("async function prepareEngineRollback",start);
+ const compiled=ts.transpileModule(source.slice(start,end),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const operationId="11111111-1111-4111-8111-111111111111",installationId="installation-1",releaseId="update-1";
+ const inventory={baseProjectId:"prj_base",baseDeploymentId:"dpl_base",engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",componentVersions:{base:"1.0.0",mcp:"1.0.0"}};
+ const install={installation_id:installationId,auth_user_id:"customer-1",vercel_project_id:"prj_base",vercel_deployment_id:"dpl_base",metadata:{}};
+ const authority={operation_id:operationId,installation_id:installationId,release_id:releaseId,authorization:{installedInventorySnapshot:inventory,executionComponents:engine?["base","mcp"]:["base"]}};
+ const local={id:operationId,detail:{basePatchPhase:"promoted",enginePhase:"committed"}};
+ const plan={base:{projectId:"prj_base",previousDeploymentId:"dpl_base",candidateDeploymentId:"dpl_next_base"},...(engine?{engine:{projectId:"prj_engine",previousDeploymentId:"dpl_engine",candidateDeploymentId:"dpl_next_engine"}}:{})};
+ const production={prj_base:"dpl_next_base",prj_engine:"dpl_next_engine"};
+ const meta={orbitfsOperationId:operationId,orbitfsInstallationId:installationId,orbitfsReleaseId:releaseId};
+ const priorEngine={releaseId:"engine-old",deploymentId:"dpl_engine",componentVersions:{mcp:"1.0.0"},fileInventory:[{file:"a"}]};
+ const checkpoint={format:"orbitfs-billing-engine-checkpoint-v1",operationId,installationId,releaseId,projectId:"prj_engine",previousDeploymentId:"dpl_engine",candidateDeploymentId:"dpl_next_engine",previousHost:{},previousEngine:priorEngine,components:["mcp"]};
+ const host={projectId:"prj_engine",deploymentId:"dpl_next_engine"};
+ let active={releaseId,deploymentId:"dpl_next_engine",componentVersions:{mcp:"2.0.0"}};
+ let lease=null;
+ const writes=[];
+ change?.({plan,production,meta,checkpoint,host,authority,local,install});
+ const provider=async(_install,projectId,deploymentId)=>({id:deploymentId,projectId,target:"production",meta,url:"provider.vercel.app"});
+ const exports={};
+ const vmContext={exports,fail:(message,status,code)=>{throw Object.assign(new Error(message),{status,code});},
+  currentExecutionLease:()=>lease,
+  heartbeatExecutionLease:async l=>{assert.equal(l?.recoveryToken,"fence");},
+  verifyBasePatchDeployment:provider,verifyEngineDeployment:async(i,id,p)=>provider(i,p,id),
+  basePatchProduction:async(i,p)=>production[p],
+  productionEngineDeployment:async(i,p)=>({id:production[p],project:{name:"engine"}}),
+  verifyBasePatchPromotion:async(i,p,d)=>assert.equal(production[p],d),
+  verifyPromotedEngine:async(i,p,d)=>assert.equal(production[p],d),
+  ensureSelectedBaseVercelAliasOnDeployment:async()=>{},
+  restoreBasePatchDeployment:async(i,c,p)=>{assert.equal(production.prj_base,c);writes.push("base:"+p);production.prj_base=p;},
+  readEngineSetting:async(i,key)=>key==="updates.active_release"?{engine:active}:checkpoint,
+  checkpointKey:id=>"checkpoint:"+id,
+  selectedEngineHostState:async()=>host,
+  verifiedSelectedEngineHostUrl:async()=>"https://engine.vercel.app",
+  requireSystem:async capability=>assert.equal(capability,"rollback"),
+  vercelApi:async(u,path,opts)=>{assert.equal(opts.method,"POST");assert.equal(path,"/v9/projects/prj_engine/rollback/dpl_engine");writes.push("engine:dpl_engine");production.prj_engine="dpl_engine";},
+  rebindSelectedEngineVercelAlias:async()=>{},signedEngineHealth:async()=>{},
+  commitEngineInventory:async(i,id,patch,restored)=>{assert.equal(id,"dpl_next_engine");assert.equal(patch.deploymentId,"dpl_engine");writes.push("inventory:dpl_engine");host.deploymentId=patch.deploymentId;active=restored;},
+  writeEngineCheckpoint:async(i,id,value)=>{assert.equal(id,operationId);assert.equal(value.phase,"rolled_back");writes.push("checkpoint");},
+  normalizedHttpsOrigin:value=>value
+ };
+ vm.runInNewContext(compiled,vmContext);
+ return {prepare:()=>exports.prepareManualUpdateRestoration(install,plan,authority,local),authorize:()=>{lease={operationId,installationId,releaseId,acquired:true,authorized:true,recoveryToken:"fence"};},writes,production};
+}
+test("actual manual restoration executor preflights all targets before mutating and restores only the original predecessors",async()=>{
+ const f=manualExecutorFixture({engine:true});
+ const prepared=await f.prepare();
+ assert.equal(f.writes.length,0);
+ await assert.rejects(prepared.restore(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ assert.equal(f.writes.length,0);
+ f.authorize();
+ await prepared.restore();
+ assert.deepEqual(f.writes,["engine:dpl_engine","inventory:dpl_engine","checkpoint","base:dpl_base"]);
+ assert.equal(f.production.prj_base,"dpl_base");
+ assert.equal(f.production.prj_engine,"dpl_engine");
+});
+test("actual restoration executor rejects unrelated production and invalid Engine checkpoint before any mutation",async()=>{
+ for(const change of [
+  x=>{x.production.prj_engine="unrelated";},
+  x=>{x.checkpoint.previousEngine.componentVersions.mcp="9.0.0";},
+  x=>{x.meta.orbitfsOperationId="other";},
+  x=>{x.local.detail.basePatchPhase="staged";}
+ ]){
+  const f=manualExecutorFixture({engine:true,change});
+  await assert.rejects(f.prepare(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+  assert.equal(f.writes.length,0);
+ }
+});
