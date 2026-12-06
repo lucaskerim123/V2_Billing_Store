@@ -1688,6 +1688,13 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const authorityLicenseId=String(bindingResult.data?.license_id||"").trim();
   if(!authorityLicenseId)fail("This installation is not linked to an authoritative Billing licence",409,"LICENSE_BINDING_REQUIRED");
 
+  // Full Base recovery must never bypass the System Updater or discard a
+  // successfully installed patch. Force reinstall is a separate lifecycle.
+  if(action==="redeploy"||action==="rollback"){
+    const patchChain=install.metadata?.baseUpdater?.patchChain;
+    if((Array.isArray(patchChain)&&patchChain.length>0)||(patchChain!=null&&!Array.isArray(patchChain))||install.metadata?.appliedUpdate?.components?.includes?.("base"))fail("Recover the installed Base patch through System Updater before attempting full Base recovery.",409,"BASE_PATCH_RECOVERY_REQUIRED");
+    if(action==="redeploy"&&(!install.vercel_project_id||!install.release_id||!install.release_version||!install.release_sha256||(releaseId&&releaseId!==String(install.release_id))||(version&&version!==String(install.release_version))))fail("Redeploy must use the exact recorded installed Base baseline; use System Updater for changes.",409,"BASE_REDEPLOY_RELEASE_MISMATCH");
+  }
   let rollbackTarget:any=null;
   let rollbackReason="";
   if(action==="rollback"){
@@ -1704,11 +1711,12 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     await event(install,"deployment.rollback.started","info",`Restoring Base ${previous.release_version} as a fresh deployment`,{reason:rollbackReason,targetReleaseId:previous.release_id,previousDeploymentId:previous.vercel_deployment_id});
   }
 
-  // Redeploy always resolves the currently published Base for the selected channel.
-  // Rollback is the only Base action allowed to restore an approved historical artifact.
-  const effectiveReleaseId=action==="deploy"?resolveInitializedBaseRelease(install,releaseId,version,requestedChannel):action==="redeploy"?undefined:releaseId;
-  const effectiveVersion=action==="redeploy"?undefined:version;
+  // Redeploy is a recovery of the exact installed baseline, not an upgrade.
+  // Rollback is the only Base action allowed to restore a different approved historical artifact.
+  const effectiveReleaseId=action==="deploy"?resolveInitializedBaseRelease(install,releaseId,version,requestedChannel):action==="redeploy"?String(install.release_id||""):releaseId;
+  const effectiveVersion=action==="redeploy"?String(install.release_version||""):version;
   const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId);
+  if(action==="redeploy"&&(String(release.id)!==String(install.release_id)||String(release.version)!==String(install.release_version)||String(release.checksum||release.sha256||"").toLowerCase()!==String(install.release_sha256||"").toLowerCase()))fail("Redeploy artifact differs from the exact installed Base baseline.",409,"BASE_REDEPLOY_RELEASE_MISMATCH");
   if(action==="deploy"){
     assertInitializedBaseArtifact(install,release);
     // Never create a duplicate production deployment while an earlier attempt
