@@ -1,3 +1,4 @@
+import {baseIdempotencyKey,runTrackedLifecycleMutation} from "@/lib/orbitfs-base-operations";
 import {licenseDb} from "@/lib/license-api";
 import {masterAuthorizeInstallationPanelDomain,masterInstallationPanelDomain,masterRecordInstallationPanelDomain} from "@/lib/master-api";
 import {event,httpError,loadInstallation,requireOrbitUser,syncDeployment,vercelApi} from "@/lib/orbitfs-deployment";
@@ -183,6 +184,18 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     const licenseId=await authorityLicenseId(install,String(user.id));
     const body=await req.json().catch(()=>({}));
     const action=String(body.action||"save").trim().toLowerCase();
+    if(action==="check")return Response.json({availability:await checkAlias(install,body.domain)},{headers:{"cache-control":"no-store"}});
+    if(action==="dns"){
+      const domain=normalizeCustomDomain(body.domain);
+      const domains=await projectDomains(install);
+      return Response.json({dns:await customDomainDns(install,domain,domains.find((item:any)=>normalizeHost(item?.name)===domain)||null)},{headers:{"cache-control":"no-store"}});
+    }
+    if(!["adopt","verify","save"].includes(action))return Response.json({error:"Unsupported Base domain action."},{status:400});
+    const mode=String(body.mode||"generated").trim().toLowerCase();
+    if(action==="save"&&!["generated","vercel","custom"].includes(mode))return Response.json({error:"Unsupported Base domain mode."},{status:400});
+    const requestedDomain=action==="verify"?normalizeCustomDomain(body.domain):action==="adopt"?normalizeHost(body.domain):mode==="vercel"?normalizeVercelAlias(body.domain):mode==="custom"?normalizeCustomDomain(body.domain):"";
+    const result=await runTrackedLifecycleMutation({install,action:"domain",jobId:baseIdempotencyKey(req,body,true),options:{removeDatabase:false,removeStorage:false,releaseLicense:false,domainAction:action,domainMode:mode,domainName:requestedDomain},execute:async fresh=>{
+    install=fresh;
     if(action==="adopt"){
       const domain=normalizeHost(body.domain);
       const domains=await projectDomains(install);
@@ -199,16 +212,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       if(state.mode!==mode||(mode!=="generated"&&state.domainName!==domain))throw Object.assign(new Error("License Manager did not retain the selected address."),{status:502,code:"BASE_DOMAIN_AUTHORITY_MISMATCH"});
       install=await cacheAuthorityState(install,state);
       await event(install,"panel.domain_adopted","ok",`Imported existing Vercel project domain ${domain} into License Manager.`,{domain,mode});
-      return Response.json({installation:install,domain:state,dns,authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
-    }
-    if(action==="check"){
-      return Response.json({availability:await checkAlias(install,body.domain)},{headers:{"cache-control":"no-store"}});
-    }
-    if(action==="dns"){
-      const domain=normalizeCustomDomain(body.domain);
-      const domains=await projectDomains(install);
-      const entry=domains.find((item:any)=>normalizeHost(item?.name)===domain)||null;
-      return Response.json({dns:await customDomainDns(install,domain,entry)},{headers:{"cache-control":"no-store"}});
+      return {installation:install,response:{installation:install,domain:state,dns,authority:"orbitfs-license-master-v2"},status:200};
     }
     if(action==="verify"){
       const domain=normalizeCustomDomain(body.domain);
@@ -219,12 +223,17 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       let verification:any=null;
       try{
         verification=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/domains/${encodeURIComponent(domain)}/verify`,{method:"POST"});
-      }catch{
+      }catch(error:any){
+        if(![400,409,422].includes(Number(error?.status)))throw error;
         const dns=await customDomainDns(install,domain,attached).catch(()=>null);
         const message=dns?.records?.length
           ?"Vercel could not verify the custom domain yet. Apply the DNS records shown below, wait for DNS propagation, then verify again."
           :"Vercel could not verify the custom domain yet. Check the domain in Vercel and try again after the required DNS records propagate.";
-        return Response.json({error:message,code:"BASE_CUSTOM_DOMAIN_VERIFY_PENDING",dns,verificationPending:true},{status:409,headers:{"cache-control":"no-store"}});
+        const generated=generatedDomain(install);
+        const recorded=await masterRecordInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,panel_domain:{mode:"custom",domain_name:domain,verified:false,effective_url:generated?`https://${generated}`:null}});
+        const state=domainState(install,recorded,await projectDomains(install));
+        install=await cacheAuthorityState(install,state);
+        return {installation:install,response:{error:message,code:"BASE_CUSTOM_DOMAIN_VERIFY_PENDING",dns,verificationPending:true},status:409};
       }
       const domains=await projectDomains(install);
       const refreshed=domains.find((item:any)=>normalizeHost(item?.name)===domain)||verification||attached;
@@ -240,11 +249,9 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       install=await cacheAuthorityState(install,state);
       install=await syncDeployment(install);
       await event(install,"panel.domain_verification",verified?"ok":"warning",verified?`Base Panel custom domain ${domain} verified with Vercel.`:`Vercel ownership verification completed for ${domain}, but DNS routing is not fully configured yet.`,{authority:"license-manager",mode:"custom",domainName:domain,verified,dnsConfigured:dns?.configured===true,dnsRecordCount:Number(dns?.records?.length||0)});
-      return Response.json({installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},dns,verification,authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
+      return {installation:install,response:{installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},dns,verification,authority:"orbitfs-license-master-v2"},status:200};
     }
-    if(action!=="save")return Response.json({error:"Unsupported Base domain action."},{status:400});
-    const mode=String(body.mode||"generated").trim().toLowerCase();
-    if(!["generated","vercel","custom"].includes(mode))return Response.json({error:"Unsupported Base domain mode."},{status:400});
+
 
     await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId});
     const generated=generatedDomain(install);
@@ -259,7 +266,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       install=await cacheAuthorityState(install,state);
       install=await syncDeployment(install);
       await event(install,"panel.domain_preference","ok","Base Panel address changed to the generated Vercel domain",{authority:"license-manager",mode:"generated",domainName:null});
-      return Response.json({installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
+      return {installation:install,response:{installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},authority:"orbitfs-license-master-v2"},status:200};
     }
 
     if(mode==="vercel"){
@@ -309,7 +316,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
         throw Object.assign(new Error(`Vercel assigned ${domain}, but the Base URL synchronization has not selected it. The old address was not reported as a successful save.`),{status:503,code:"BASE_DOMAIN_URL_SYNC_MISMATCH"});
       }
       await event(install,"panel.domain_preference","ok",`Base Panel Vercel address changed to ${domain}`,{authority:"license-manager",mode:"vercel",domainName:domain});
-      return Response.json({installation:install,availability:{domain,available:true,attached:true,reserved:true,current:true},domain:{...state,effectiveUrl:`https://${domain}`},authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
+      return {installation:install,response:{installation:install,availability:{domain,available:true,attached:true,reserved:true,current:true},domain:{...state,effectiveUrl:`https://${domain}`},authority:"orbitfs-license-master-v2"},status:200};
     }
 
     const domain=normalizeCustomDomain(body.domain);
@@ -333,6 +340,8 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     install=await cacheAuthorityState(install,state);
     install=await syncDeployment(install);
     await event(install,"panel.domain_preference",verified?"ok":"warning",verified?`Base Panel custom domain changed to ${domain}`:`Base Panel custom domain ${domain} is waiting for Vercel DNS verification`,{authority:"license-manager",mode:"custom",domainName:domain,verified,dnsRecordCount:Number(dns?.records?.length||0)});
-    return Response.json({installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},dns,authority:"orbitfs-license-master-v2"},{headers:{"cache-control":"no-store"}});
+    return {installation:install,response:{installation:install,domain:{...state,effectiveUrl:install.production_url||state.effectiveUrl},dns,authority:"orbitfs-license-master-v2"},status:200};
+    }});
+    return Response.json(result.response,{status:result.status,headers:{"cache-control":"no-store"}});
   }catch(error){return httpError(error)}
 }
