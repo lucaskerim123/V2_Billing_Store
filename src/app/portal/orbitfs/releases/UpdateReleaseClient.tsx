@@ -5,6 +5,7 @@ import Link from "next/link";
 import {usePathname,useRouter} from "next/navigation";
 import {createClient} from "@/lib/supabase";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
+import {installedUpdateComponents,matchesUpdateInventory,previewUpdateReview,updateComponentLabel} from "@/lib/orbitfs-update-review";
 import V6ConfirmDialog from "@/components/V6ConfirmDialog";
 
 type Release={
@@ -13,6 +14,7 @@ type Release={
   published_at?:string;publishedAt?:string;changelog?:string;customer_notes?:string;
   components?:string[];minimum_version?:string;minimumVersion?:string;severity?:string;
   required?:boolean;sha256?:string;checksum?:string;source_sha?:string;sourceSha?:string;
+  manifest?:{components?:string[];minimumBaseVersion?:string;baseCompatibilityChannel?:string;minimumBaseChannel?:string;componentVersions?:Record<string,string>};
 };
 type UpdateEvent={id:string;type:string;status:string;message:string;createdAt:string;releaseId:string;releaseVersion:string};
 type UpdateProgress={
@@ -142,17 +144,19 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
   const [inventory,setInventory]=useState<any>(null);
   const [inventoryIssue,setInventoryIssue]=useState("");
   const [inventoryBusy,setInventoryBusy]=useState(false);
+  const inventoryRequest=useRef(0);
   const refreshInventory=useCallback(async()=>{
+    const request=++inventoryRequest.current;
     setInventory(null);setInventoryIssue("");
-    if(!install?.id||!install?.vercel_deployment_id)return;
+    if(!install?.id||!install?.vercel_deployment_id){setInventoryBusy(false);return;}
     setInventoryBusy(true);
     try{
       const res=await fetch("/api/orbitfs/installations/"+encodeURIComponent(String(install.id))+"/inventory",{headers:await headers(),cache:"no-store"});
       const result=await res.json().catch(()=>({}));
       if(!res.ok)throw Error(result.error||result.message||"Provider inventory could not be verified.");
-      setInventory(result);
-    }catch(e:any){setInventoryIssue(e?.message||"Provider inventory unavailable.");}finally{setInventoryBusy(false);}
-  },[install?.id,install?.vercel_deployment_id,headers]);
+      if(request===inventoryRequest.current){if(!matchesUpdateInventory(result,install))throw Error("The installation changed during inventory verification. Refresh the installation and retry.");setInventory(result);}
+    }catch(e:any){if(request===inventoryRequest.current)setInventoryIssue(e?.message||"Provider inventory unavailable.");}finally{if(request===inventoryRequest.current)setInventoryBusy(false);}
+  },[install?.id,install?.vercel_project_id,install?.vercel_deployment_id,install?.updated_at,headers]);
   useEffect(()=>{void refreshInventory()},[refreshInventory,install?.applied_update_id]);
   const settings=data?.settings||{};
   const allowedChannels:string[]=Array.isArray(settings.release_channels)&&settings.release_channels.length
@@ -190,7 +194,14 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
   const baseReady=Boolean(install?.vercel_project_id&&baseVersion&&
     ["ready","deployed","active"].includes(String(install?.state||"").toLowerCase()));
   const hasBase=Boolean(install?.vercel_project_id&&baseVersion);
-  const blockingBaseOperation=Boolean(data?.activeOperation);
+  const activeOperation=data?.activeOperation?.installation_id===install?.id?data.activeOperation:null;
+  const blockingBaseOperation=Boolean(activeOperation);
+  const interruptedOperation=Boolean(activeOperation&&(activeOperation.error_code==="OPERATION_RECONCILIATION_REQUIRED"||Date.now()-Date.parse(String(activeOperation.heartbeat_at||""))>30*60*1000));
+  const canInspectRestoration=interruptedOperation&&activeOperation?.action==="update";
+  const observedComponents=installedUpdateComponents(inventory,install);
+  const inventoryReady=matchesUpdateInventory(inventory,install)&&!inventoryBusy;
+  const reviewFor=(release:Release|null)=>previewUpdateReview(release,inventory,install,binding,inventory?.baseBaselineChannel);
+  const selectedReview=reviewFor(selected);
   const updateChannelDiscovery=data?.updateReleaseDiscoveryByChannel?.[channel];
   const updateDiscoveryReadyFromAuthority=updateChannelDiscovery
     ?updateChannelDiscovery.available===true
@@ -210,13 +221,11 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         :!selectedChecksum&&!selectedSourceCommit&&appliedId&&appliedId===idOf(selected))
   ));
   const isPrevious=Boolean(selected&&appliedVersion&&selectedComparison!==null&&selectedComparison<0);
-  const requiredBase=String(selected?.minimum_version||selected?.minimumVersion||"");
-  const compatible=Boolean(!selected||!requiredBase||
-    (baseVersion&&compareOrbitReleaseVersions(baseVersion,requiredBase)!==null&&
-      (compareOrbitReleaseVersions(baseVersion,requiredBase)??-1)>=0));
-  const canInstall=Boolean(selected&&baseReady&&compatible&&!isPrevious&&!alreadyInstalled&&
+  const requiredBase=selectedReview.minimumBase;
+  const compatible=Boolean(!selected||selectedReview.ready);
+  const canInstall=Boolean(selected&&baseReady&&inventoryReady&&compatible&&!isPrevious&&!alreadyInstalled&&
     !updateUnavailable&&!blockingBaseOperation&&!busy&&updateDiscoveryReady);
-  const canRepairAppliedUpdate=Boolean(appliedPublishedRelease&&appliedId&&appliedVersion&&baseReady&&
+  const canRepairAppliedUpdate=Boolean(appliedPublishedRelease&&appliedId&&appliedVersion&&baseReady&&inventoryReady&&reviewFor(appliedPublishedRelease).ready&&
     !updateUnavailable&&!blockingBaseOperation&&!busy&&updateDiscoveryReady);
 
   useEffect(()=>{
@@ -445,7 +454,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
   }
 
   async function rollback(actionConfirmed=false){
-    if(!install||!appliedVersion||rollbackUnavailable||busy)return;
+    if(!install||!appliedVersion||rollbackUnavailable||blockingBaseOperation||busy)return;
     const reason=rollbackReason.trim();
     if(!reason){setMessage("Enter a rollback reason before proceeding.");return}
     if(!actionConfirmed){
@@ -504,8 +513,15 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     ...(progressComponents.some((value:string)=>value!=="base")?[{label:"Apply Engine payload",start:"update.engine.started",end:"update.engine.completed"}]:[]),
     {label:"Record and report completion",start:"update.recording",end:"update.completed"}
   ];
-  const recentActivity=(progress?.events||[]).filter(event=>isUpdateEvent(event,"update")||isUpdateEvent(event,"rollback")).slice(0,8);
-  const allActivity=(progress?.events||[]).filter(event=>isUpdateEvent(event,"update")||isUpdateEvent(event,"rollback"));
+  const matchingProgress=progress?.installationId===install?.id?progress:null;
+  const allActivity=(matchingProgress?.events||[]).filter(event=>isUpdateEvent(event,"update")||isUpdateEvent(event,"rollback"));
+  const recentActivity=allActivity.slice(0,8);
+  const operationHistory=(Array.isArray(data?.operations)?data.operations:[]).filter((row:any)=>row.installation_id===install?.id&&["update","update_rollback"].includes(row.action));
+  const inventoryPanel=hasBase?<div className="orbitV5UpdateFacts">
+    <div><small>PROVIDER INVENTORY</small><b>{inventoryReady?"Verified":inventoryBusy?"Checking provider…":"Not verified"}</b><span>{inventoryReady?dateLabel(inventory.checkedAt):inventoryIssue||"Verify the registered production targets before reviewing an Update."}</span><button type="button" className="secondary" disabled={inventoryBusy||!!busy} onClick={()=>void refreshInventory()}>{inventoryBusy?"Checking…":"Verify installed components"}</button></div>
+    {inventoryReady&&observedComponents.map(row=><div key={row.component}><small>{updateComponentLabel(row.component)}</small><b>{row.installed?(row.version?"v"+row.version:"Version unverified"):"Not installed"}</b><span>{row.installed?"Installed provider component":"Provision through Inner Deployer"}</span></div>)}
+  </div>:null;
+  const recoveryActions=interruptedOperation?<div className="orbitV5UpdateActions"><button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void reconcileInterruptedOperation()}>{busy==="reconcile"?"Reconciling…":"Reconcile operation"}</button>{canInspectRestoration&&<button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void restoreInterruptedPromotion()}>{busy==="restore"?"Checking recovery…":"Restore previous production"}</button>}</div>:null;
   const operationIsRunning=stage===4&&Boolean(progressTarget)&&!failedEvent&&!completedEvent;
   const summaryHeader=<details className="orbitUp2026Summary">
     <summary><b>System summary</b><small>Installed Base, applied Update, release channel and provider status</small><span aria-hidden="true">▾</span></summary>
@@ -526,7 +542,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <p>Choose an authorized Update, review exactly what changes and follow deployment in one place.</p></div>
       <div className="orbitV5UpdateHeroActions">
         <button type="button" className="secondary" disabled={!!busy||catalogBusy} onClick={()=>void refreshCatalog()}>{catalogBusy?"Verifying releases…":"Refresh releases"}</button>
-        <Link className="buttonlink secondary" aria-disabled={!appliedVersion} href={appliedVersion?pageUrl("recovery"):pageUrl("installed")}>Recovery</Link>
+        <Link className="buttonlink secondary" href={pageUrl("recovery")}>Recovery</Link>
         <Link className="buttonlink secondary" href="/portal/orbitfs/base">Base control panel ↗</Link>
       </div>
     </header>
@@ -558,7 +574,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <div><small>VERCEL PROJECT</small><b>{install?.vercel_project_name||"Not connected"}</b></div>
         <div><small>CURRENT UPDATE</small><b>{appliedVersion?"v"+appliedVersion:"None installed"}</b></div>
       </div>
-      {hasBase&&<div className="orbitV5UpdateFacts"><div><small>VERIFIED INSTALLED COMPONENTS</small><b>{inventory?.installationId===install?.id?["Base",...(inventory.inventory.engineHost?["Engine"]:[]),...inventory.inventory.addons.map((name:string)=>name.toUpperCase())].join(" · "):inventoryBusy?"Checking provider…":"Not verified"}</b>{inventoryIssue&&<p className="orbitV5UpdateHint">{inventoryIssue}</p>}<button type="button" className="secondary" disabled={inventoryBusy||!!busy} onClick={()=>void refreshInventory()}>{inventoryBusy?"Checking…":"Verify installed components"}</button></div></div>}
+      {inventoryPanel}
       {hasBase&&!baseReady&&<p className="orbitV5UpdateHint">Your Base is not currently in a ready state. Review its control panel before updating.</p>}
       {!hasBase&&<Link className="buttonlink" href="/portal/orbitfs/base">Set up Base deployment →</Link>}
       <div className="orbitV5UpdateActions">
@@ -581,6 +597,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <div><small>INSTALLED UPDATE</small><b>{appliedVersion?"v"+appliedVersion:"No Update installed"}</b></div>
         <Link className="buttonlink secondary" href="/portal/orbitfs/channels">Manage channel access ↗</Link>
       </div>
+      {!inventoryReady&&<p className="orbitV5UpdateHint">Verify installed provider inventory before selecting an Update. <button type="button" className="secondary" disabled={inventoryBusy||!!busy} onClick={()=>void refreshInventory()}>Verify inventory</button></p>}
       {!updateDiscoveryReady&&<p className="orbitV5UpdateHint">Update release discovery is unavailable. {updateDiscoveryError||"Refresh or wait for License Manager to respond."} Installation remains disabled until Update authority returns.</p>}
       <div className="orbitV5UpdateReleaseList">
         {releases.map(release=>{
@@ -596,10 +613,10 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
                 :!releaseChecksum&&!releaseSourceCommit&&appliedId&&appliedId===rid
           );
           const older=Boolean(appliedVersion&&compare!==null&&compare<0);
-          const minBase=String(release.minimum_version||release.minimumVersion||"");
-          const cmpBase=minBase&&baseVersion?compareOrbitReleaseVersions(baseVersion,minBase):null;
-          const compatibleRelease=!minBase||cmpBase!==null&&cmpBase>=0;
-          const selectable=!installed&&!older&&compatibleRelease;
+          const review=reviewFor(release);
+          const minBase=review.minimumBase;
+          const compatibleRelease=review.ready;
+          const selectable=!installed&&!older&&compatibleRelease&&inventoryReady;
           return <article key={rid} className={"orbitV5UpdateRelease "+(rid===selectedId?"selected":"")}>
             <div className="orbitV5UpdateReleaseMain">
               <div><p className="eyebrow">UPDATE · {release.channel||channel}</p><h3>{release.title||"OrbitFS Update"}</h3>
@@ -607,9 +624,10 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
                 {release.description&&<p className="orbitV5UpdateSummary">{release.description}</p>}
                 {Array.isArray(release.components)&&release.components.length>0&&<div className="orbitV5UpdateChips">{release.components.map(name=><span key={name}>{name}</span>)}</div>}
               </div>
-              <span className={"state "+(installed?"ready":selectable?"current":"waiting")}>{installed?"INSTALLED":older?"OLDER":!compatibleRelease?"INCOMPATIBLE":"PUBLISHED"}</span>
+              <span className={"state "+(installed?"ready":selectable?"current":"waiting")}>{installed?"INSTALLED":older?"OLDER":!inventoryReady?"VERIFY INVENTORY":!compatibleRelease?"CHECK REQUIREMENTS":"PUBLISHED"}</span>
             </div>
-            {minBase&&<small className="orbitV5UpdateMinBase">Minimum Base: v{minBase}</small>}
+            {minBase&&<small className="orbitV5UpdateMinBase">Minimum Base baseline: v{minBase}</small>}
+            {inventoryReady&&!compatibleRelease&&<p className="orbitV5UpdateHint">{review.issues.join(" ")}</p>}
             <div className="orbitV5UpdateReleaseActions">
               <div className="orbitV5UpdateReleaseDetails">
                 {release.description&&<details><summary>Full description</summary><p className="orbitV5UpdateNotes">{release.description}</p></details>}
@@ -647,11 +665,15 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         </div>
         <div className="orbitV5UpdateChecks"><p className="eyebrow">PRE-DEPLOYMENT CHECK</p>
           <div><span className={baseReady?"ok":"blocked"}>{baseReady?"✓":"!"}</span><p>{!hasBase?"Installed Base required":baseReady?"Installed Base ready":`Installed Base status is ${String(install?.state||"unknown")}; verify Base deployment is ready before updating`}{!baseReady&&install?.last_error?<small className="muted orbitV5UpdateCheckDetail">{String(install.last_error)}</small>:null}{hasBase&&!baseReady?<button type="button" className="secondary orbitV5UpdateCheckAction" disabled={!!busy} onClick={()=>void verifyBaseDeployment()}>{busy==="verify-base"?"Verifying…":"Verify Base deployment"}</button>:null}</p></div>
-          <div><span className={compatible?"ok":"blocked"}>{compatible?"✓":"!"}</span><p>{requiredBase?"Requires Base v"+requiredBase: "No minimum Base version specified"}{!compatible?" · incompatible":""}</p></div>
+          <div><span className={compatible?"ok":"blocked"}>{compatible?"✓":"!"}</span><p>{requiredBase?"Requires Base baseline v"+requiredBase:"Approved minimum Base version unavailable"}{selectedReview.requiredChannel?" · "+selectedReview.requiredChannel:""}{!compatible?" · check requirements":""}</p></div>
+          {!inventoryReady&&<button type="button" className="secondary" disabled={inventoryBusy||!!busy} onClick={()=>void refreshInventory()}>Verify installed inventory</button>}
+          {selectedReview.rows.map(row=><div key={row.component}><span className={row.state==="eligible"?"ok":"blocked"}>{row.state==="eligible"?"✓":"!"}</span><p>{updateComponentLabel(row.component)} · {row.installedVersion?"v"+row.installedVersion:"Not verified"} → {row.targetVersion?"v"+row.targetVersion:"Not specified"}<small className="muted orbitV5UpdateCheckDetail">{({eligible:"Eligible installed target",not_installed:"Skipped — not installed",not_licensed:"Skipped — not licensed",version_unverified:"Version evidence missing",downgrade:"Forward downgrade blocked",unknown:"Unknown component",unverified:"Verify provider inventory"} as Record<string,string>)[row.state]}</small></p></div>)}
+          {selectedReview.issues.map(issue=><p key={issue} className="orbitV5UpdateHint">{issue}</p>)}
+          <p className="muted">This is a read-only compatibility preview. License Manager determines the final authorized execution scope.</p>
           <div><span className={!updateUnavailable?"ok":"blocked"}>{!updateUnavailable?"✓":"!"}</span><p>{updateUnavailable?"Update execution currently disabled":"Update authority available"}</p></div>
           <div><span className={updateDiscoveryReady?"ok":"blocked"}>{updateDiscoveryReady?"✓":"!"}</span><p>{updateDiscoveryReady?"Published Update discovery available":`Update discovery failed: ${updateDiscoveryError}`}</p></div>
           
-          {blockingBaseOperation&&<div className="orbitV5UpdateHint">Finish the active installation operation before installing an Update.{(data?.activeOperation?.error_code==="OPERATION_RECONCILIATION_REQUIRED"||Date.now()-Date.parse(String(data?.activeOperation?.heartbeat_at||""))>30*60*1000)&&<button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void reconcileInterruptedOperation()}>{busy==="reconcile"?"Reconciling…":"Reconcile operation"}</button>}{data?.activeOperation?.action==="update"&&Date.now()-Date.parse(String(data?.activeOperation?.heartbeat_at||""))>30*60*1000&&<button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void restoreInterruptedPromotion()}>{busy==="restore"?"Checking recovery…":"Restore previous production"}</button>}</div>}
+          {blockingBaseOperation&&<div className="orbitV5UpdateHint">Finish the active installation operation before installing an Update.{recoveryActions}</div>}
           {busy&&<p className="orbitV5UpdateHint">Please wait for the current request to finish.</p>}
           {(alreadyInstalled||isPrevious)&&<p className="orbitV5UpdateHint">{alreadyInstalled?"This Update is already installed.":"This version is not newer than your recorded installed Update."}</p>}
         </div>
@@ -705,11 +727,12 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <div><small>CHANNEL</small><b>{applied?.channel||channel||"—"}</b></div>
         <div><small>APPLIED</small><b>{dateLabel(applied?.appliedAt)||"Not recorded"}</b></div>
       </div>
+      {inventoryPanel}
       <details className="orbitV5UpdateActivity"><summary>Recent Update activity</summary>
         {recentActivity.length?<ol>{recentActivity.map(event=><li key={event.id}><span>{dateLabel(event.createdAt)||"Recorded"}</span><p>{event.message}</p></li>)}</ol>:<p>No Update activity recorded.</p>}
       </details>
       <div className="orbitV5UpdateActions">
-        {appliedVersion&&<Link className="buttonlink secondary" href={pageUrl("recovery")}>Recovery controls →</Link>}
+        {(appliedVersion||blockingBaseOperation)&&<Link className="buttonlink secondary" href={pageUrl("recovery")}>Recovery controls →</Link>}
         <Link className="buttonlink secondary" href="/portal/orbitfs/base">Base control panel ↗</Link>
         <button type="button" onClick={()=>{setRecoveryOpen(false);setSelectedId("");setConfirmed(false);setStage(2);void refreshCatalog();navigate("catalog")}}>Browse further Updates →</button>
       </div>
@@ -718,7 +741,8 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     {section==="recovery"&&<section className="panel orbitV5UpdatePanel orbitUp2026Recovery">
       <div className="orbitV5UpdatePanelHeading"><div><p className="eyebrow">RECOVERY</p><h2>Repair & rollback</h2>
       <p>Recovery actions are manual, require explicit confirmation and remain subject to License Manager authority.</p></div>
-      <span className={"state "+(appliedVersion?"ready":"waiting")}>{appliedVersion?"UPDATE INSTALLED":"NOT AVAILABLE"}</span></div>
+      <span className={"state "+(appliedVersion?"ready":"waiting")}>{blockingBaseOperation?"OPERATION ACTIVE":appliedVersion?"UPDATE INSTALLED":"NO UPDATE INSTALLED"}</span></div>
+      {blockingBaseOperation&&<div className="orbitV5UpdateHint" role="status"><b>Unfinished operation</b><p>{String(activeOperation.action)} · {String(activeOperation.state)}</p><p>{interruptedOperation?"Verify or restore the recorded provider targets before starting another operation.":"The current operation is still reporting progress."}</p>{recoveryActions}</div>}
       {appliedVersion?<div className="orbitUp2026RecoveryControls">
         <p className="orbitV5UpdateHint">Installed Update v{appliedVersion} · Base v{baseVersion||"unknown"}</p>
       {appliedVersion&&<details className="orbitV5UpdateRecovery" open><summary>Repair / reapply installed Update</summary>
@@ -732,16 +756,17 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         <label htmlFor="orbit-update-rollback-reason">Reason for rollback
           <textarea id="orbit-update-rollback-reason" value={rollbackReason} onChange={event=>setRollbackReason(event.target.value)} rows={3} placeholder="Reason for this rollback"/>
         </label>
-        <button className="secondary" type="button" disabled={rollbackUnavailable||!!busy||!rollbackReason.trim()} onClick={()=>void rollback()}>Rollback Update v{appliedVersion}</button>
+        <button className="secondary" type="button" disabled={rollbackUnavailable||blockingBaseOperation||!!busy||!rollbackReason.trim()} onClick={()=>void rollback()}>Rollback Update v{appliedVersion}</button>
         {rollbackUnavailable&&<p className="orbitV5UpdateHint">Rollback is unavailable under current deployment authority or Billing controls.</p>}
       </details>}
 
-      </div>:<p className="orbitV5UpdateHint">No installed Update is recorded for this Base. Recovery controls will become available after an Update is installed.</p>}
+      </div>:<p className="orbitV5UpdateHint">No installed Update is recorded for this Base. If an execution is interrupted, its reconciliation and restoration controls remain available above.</p>}
     </section>}
     {section==="history"&&<section className="panel orbitV5UpdatePanel orbitUp2026History">
       <div className="orbitV5UpdatePanelHeading"><div><p className="eyebrow">UPDATE AUDIT</p><h2>Update & rollback history</h2>
       <p>Recorded events remain available without showing live progress across the rest of the Update system.</p></div>
       <span className="state">{allActivity.length} EVENTS</span></div>
+      <details className="orbitV5UpdateActivity" open><summary>Recent tracked Update operations ({operationHistory.length})</summary>{operationHistory.length?<div className="orbitUp2026HistoryRows">{operationHistory.map((row:any)=><div className="orbitUp2026HistoryRow" key={row.id}><div><b>{row.action==="update_rollback"?"Update rollback":"System Update"}</b><p>{String(row.state||"unknown")} · {String(row.requested_release_id||row.current_release_id||"Release not recorded")}</p><small>{dateLabel(row.created_at)||"No timestamp"}{row.completed_at?" · Finished "+dateLabel(row.completed_at):""}</small>{row.error_code&&<p className="muted">{String(row.error_code)}</p>}</div><span className="state">{String(row.state||"RECORDED")}</span></div>)}</div>:<p>No tracked Update operations recorded.</p>}</details>
       {allActivity.length?<div className="orbitUp2026HistoryRows">{allActivity.map(event=><div className="orbitUp2026HistoryRow" key={event.id}><div><b>{event.type.replaceAll("."," · ")}</b><p>{event.message||event.status||"Event recorded"}</p><small>{event.releaseVersion?"Release v"+event.releaseVersion+" · ":""}{dateLabel(event.createdAt)||"No timestamp"}</small></div><span className={"state "+(event.status==="failed"?"waiting":event.status==="completed"?"ready":"current")}>{event.status||"RECORDED"}</span></div>)}</div>:<div className="orbitV5UpdateEmpty"><p>No Update or rollback events are recorded for this installation.</p></div>}
     </section>}
     {section==="progress"&&!operationIsRunning&&<section className="panel orbitV5UpdatePanel orbitUp2026ProgressIdle">
