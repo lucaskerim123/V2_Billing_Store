@@ -274,6 +274,35 @@ export async function clearPanelRegistration(install:any,reason="Panel project i
   return data;
 }
 
+/** Read-only verification of a completed data-preserving lifecycle plan.
+ * Never repeat a project deletion, database cleanup or licence release here.
+ */
+export async function verifyPreservedLifecycleRecovery(install:any,job:any,licenseId:string){
+  const reject=()=>{throw Object.assign(new Error("The preserved lifecycle provider state cannot be verified."),{status:409,code:"PROVIDER_RECONCILIATION_REQUIRED"});};
+  const plan=job?.plan,resources=plan?.resources;
+  if(!resources||!["undeploy","uninstall"].includes(job.action)||job.status!=="completed"||!job.options||Object.values(job.options).some(value=>value!==false)||plan.installationId!==String(install.installation_id)||String(resources.database?.projectRef||"")!==String(install.supabase_project_ref||"")||Boolean(resources.database?.initialized)!==Boolean(install.database_initialized_at)||install.vercel_project_id||install.vercel_deployment_id||install.production_url||String(install.state)!==(job.action==="undeploy"?nextState(install):"uninstalled"))reject();
+  if(resources.license?.registered&&String(resources.license.masterLicenseId||"")!==licenseId)reject();
+  for(const [group,resource] of [["panel",resources.panel],["engineHost",resources.engineHost]] as const){
+    const id=String(resource?.projectId||"");
+    if(!id)continue;
+    const removed=job.result?.removed?.[group];
+    if(String(removed?.projectId||"")!==id||!(removed?.removed===true||removed?.missing===true))reject();
+    // Use the same installation-pinned team as the original lifecycle.
+    let missing=false;
+    try{await installationVercelApi(install,"/v9/projects/"+encodeURIComponent(id));}
+    catch(error:any){if(Number(error?.status)===404)missing=true;else throw error;}
+    if(!missing)reject();
+  }
+  if(install.database_initialized_at){
+    const engine=await engineHostState(install,true);
+    if(engine&&(engine.projectId||engine.deploymentId||engine.pendingDeploymentId||engine.pendingReleaseId||engine.state!=="not_deployed"))reject();
+    if(resources.license?.registered){
+      const rows=managementRows(await customerDatabaseQuery(install,"select metadata from public.orbitfs_license where id='primary' limit 1;"));
+      const metadata=rows[0]?.metadata;
+      if(String(metadata?.installationId||metadata?.installation_id||"")!==String(install.installation_id)||String(metadata?.masterLicenseId||metadata?.master_license_id||"")!==licenseId)reject();
+    }
+  }
+}
 export async function reconcileOrbitfsInstallation(install:any){
   if(!install?.vercel_project_id)return install;
   try{await installationVercelApi(install,`/v9/projects/${encodeURIComponent(install.vercel_project_id)}`);return install}
