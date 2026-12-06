@@ -113,3 +113,35 @@ test("lifecycle removal cannot bypass the shared operation or reuse a mismatched
  assert.match(ledger,/providerState:"lifecycle_verified"/);
  assert.match(authority,/lease&&mutation\?\{operationId:lease.operationId\}/);
 });
+
+test("Base System Update patches stage and persist the exact provider operation before promotion",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const patch=source.slice(source.indexOf("async function applyBaseUpdatePatch"),source.indexOf("function expectedEngineProjectName"));
+ assert.match(patch,/lease\.executionComponents\?\.includes\("base"\)/);
+ assert.match(patch,/autoAssignCustomDomains:false/);
+ assert.match(patch,/orbitfsOperationId:lease!\.operationId/);
+ const submit=patch.indexOf('"/v13/deployments"');
+ const wait=patch.indexOf("await waitForReady");
+ const promote=patch.indexOf('"/promote/"');
+ assert.ok(submit>0&&wait>submit&&promote>wait);
+ assert.ok(patch.indexOf('basePatchPhase:"submitting"')>0&&patch.indexOf('basePatchPhase:"submitting"')<submit);
+ assert.ok(patch.indexOf('basePatchPhase:"building"')>submit&&patch.indexOf('basePatchPhase:"building"')<wait);
+ assert.ok(patch.indexOf("BASE_PATCH_STAGING_UNVERIFIED")>wait&&patch.indexOf("BASE_PATCH_STAGING_UNVERIFIED")<promote);
+ assert.ok(patch.indexOf('await requireSystem("update")')<promote);
+ assert.ok(patch.indexOf("await verifyBasePatchPromotion")>promote);
+ assert.match(source,/if\(basePatchAttempted&&!basePatchResult\)recovery\.base=\{ok:false,reconciliationRequired:true/);
+});
+test("Base patch rollback checks actual production, restores the recorded target and verifies promotion",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const restore=source.slice(source.indexOf("async function restoreBasePatchDeployment"),source.indexOf("async function applyBaseUpdatePatch"));
+ const rollback=restore.indexOf('"/rollback/"');
+ assert.ok(rollback>0);
+ assert.ok(restore.indexOf("await verifyBasePatchDeployment")<rollback);
+ assert.ok(restore.indexOf("BASE_PATCH_PRODUCTION_CHANGED")<rollback);
+ assert.ok(restore.indexOf('await requireSystem("rollback")')<rollback);
+ assert.ok(restore.indexOf("await verifyBasePatchPromotion")>rollback);
+ assert.ok(restore.indexOf("await ensureSelectedBaseVercelAliasOnDeployment")>rollback);
+ assert.match(source,/restoreBasePatchDeployment\(install,String\(basePatchResult\.deploymentId\),String\(basePatchResult\.previousDeploymentId\)\)/);
+ assert.match(source,/expectedCurrentId!==String\(install\.vercel_deployment_id\|\|""\)/);
+ assert.match(source,/restoreBasePatchDeployment\(install,expectedCurrentId,previousDeploymentId\)/);
+});
