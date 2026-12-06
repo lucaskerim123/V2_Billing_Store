@@ -87,26 +87,6 @@ export async function completePendingBaseForceReinstall(install:any){
     if(finalUpdate.error)throw finalUpdate.error;
     const finalInstallation=finalUpdate.data;
 
-    await masterInstallationLifecycle({
-      action:"base_reinstall",
-      phase:"completed",
-      licenseId,
-      installationId:finalInstallation.installation_id,
-      releaseLicense:true,
-      projectId:finalInstallation.vercel_project_id||null,
-      deploymentId:finalInstallation.vercel_deployment_id||null,
-      targetReleaseId:releaseId,
-      targetVersion:version,
-      channel,
-      result:{
-        previousProjectId:pending.previousProjectId||null,
-        newProjectId:finalInstallation.vercel_project_id||null,
-        newDeploymentId:finalInstallation.vercel_deployment_id||null,
-        licenceRotated:true,
-        attempts:attempt,
-      },
-    });
-
     await event(finalInstallation,"base.force_reinstall.completed","ok",`Published Base ${version} was reinstalled after licence rotation.`,{
       targetReleaseId:releaseId,
       targetVersion:version,
@@ -129,20 +109,6 @@ export async function completePendingBaseForceReinstall(install:any){
       attempts:attempt,
     };
     await patchPending(install,failedPending).catch(()=>{});
-    await masterInstallationLifecycle({
-      action:"base_reinstall",
-      phase:"failed",
-      licenseId,
-      installationId:install.installation_id,
-      releaseLicense:true,
-      projectId:install.vercel_project_id||null,
-      deploymentId:install.vercel_deployment_id||null,
-      targetReleaseId:releaseId,
-      targetVersion:version,
-      channel,
-      error:message,
-      result:{stage:"deploy_after_rotation",attempts:attempt},
-    }).catch(()=>{});
     throw error;
   }
 }
