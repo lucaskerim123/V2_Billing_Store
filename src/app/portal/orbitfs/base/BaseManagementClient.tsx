@@ -193,7 +193,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     return Number.isFinite(createdAt)&&createdAt>=setupResetAt;
   };
   const currentSetupOperations=operations.filter(operationBelongsToCurrentSetup);
-  const activeOperation=operationBelongsToCurrentSetup(d?.activeOperation)&&String(d?.activeOperation?.action||"").toLowerCase()!=="update"?d.activeOperation:null;
+  const activeOperation=d?.activeOperation||null;
   const latestOperation=currentSetupOperations[0]||null;
     const baseInstalled=!!(install?.release_version&&install?.release_id&&install?.vercel_project_id&&(install?.vercel_deployment_id||install?.production_url));
     const operationWorking=!!activeOperation;
@@ -473,6 +473,30 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
   }
 
   async function sync(auto=false){if(!install)return;const r=await fetch(`/api/orbitfs/installations/${install.id}/status`,{headers:await authHeaders(),cache:"no-store"}),j=await r.json().catch(()=>({}));if(!r.ok){if(!auto)setMsg(apiError(j,"Could not refresh Panel status."));return}const updated=j.installation;if(updated){setD((current:any)=>current?({...current,installations:(current.installations||[]).map((x:any)=>x.id===updated.id?updated:x)}):current);setLiveCheckedAt(new Date().toISOString())}if(updated&&!workingStates.has(String(updated.state))&&!auto)await load()}
+  async function reconcileInterruptedOperation(operationId:string,confirmed=false){
+    if(!install?.id||!operationId||busy)return;
+    if(!confirmed){askConfirm({title:"Reconcile interrupted operation?",description:"Check the exact License Manager receipt and provider state. No deployment, migration or retry is triggered; uncertain operations remain locked.",confirmLabel:"Reconcile"},()=>void reconcileInterruptedOperation(operationId,true));return}
+    setBusy("operation-reconcile");
+    try{
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/operations/reconcile`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json"},body:JSON.stringify({operationId,confirm:true})});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(apiError(j,"Operation could not be safely reconciled."));
+      await load(true);setMsg("Recorded operation reconciled: "+label(j.operation?.state||"completed")+".");
+    }catch(e:any){setMsg(e?.message||"Operation remains locked.")}
+    finally{setBusy("")}
+  }
+  async function adoptProviderDomain(domain:string,confirmed=false){
+    if(!install?.id||busy||activeOperation)return;
+    if(!confirmed){askConfirm({title:"Use existing provider address?",description:"Verify "+domain+" in your registered Vercel project and record that selection in License Manager.",confirmLabel:"Use address"},()=>void adoptProviderDomain(domain,true));return}
+    setBusy("base-domain-adopt");
+    try{
+      const r=await fetch(`/api/orbitfs/installations/${install.id}/domain`,{method:"POST",headers:{...(await authHeaders()),"content-type":"application/json","Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({action:"adopt",domain})});
+      const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(apiError(j,"Provider address could not be adopted."));
+      setBaseDomainState(j.domain);setBaseDomainMode(j.domain.mode);setBaseDomain(j.domain.domainName||"");
+      await load(true);setMsg("Verified provider address recorded in License Manager.");
+    }catch(e:any){setMsg(e?.message||"Provider address adoption failed.")}
+    finally{setBusy("")}
+  }
   async function refreshLiveBase(){
     if(!install?.id)return;
     try{
@@ -855,6 +879,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
               <small className="muted">{baseDomainMode==="vercel"?"Enter any valid .vercel.app name, check whether it is free, then save it.":"OrbitFS attaches this domain to the existing Base project. Vercel may require DNS verification before it becomes the active Panel URL."}</small>
             </label>}
             {baseDomainMode==="vercel"&&baseDomainAvailability&&<p className="inlineStatus"><b>{baseDomainAvailability.available===true?"Attached":baseDomainAvailability.available===false?"Unavailable":"Not yet assigned"}:</b> {baseDomainAvailability.domain}{baseDomainAvailability.available===true?" is already attached to this Base deployment.":baseDomainAvailability.available===false?" is already in use on Vercel or cannot be assigned by this account.":" will be checked by Vercel when you select Save address."}</p>}
+            {Array.isArray(baseDomainState?.providerDomains)&&baseDomainState.providerDomains.filter((domain:any)=>domain.verified&&domain.name!==baseDomainState.domainName).length>0&&<div className="listrow"><div><b>Existing Vercel addresses</b><span>Import a verified production domain without redeploying Base.</span></div><div>{baseDomainState.providerDomains.filter((domain:any)=>domain.verified&&domain.name!==baseDomainState.domainName).map((domain:any)=><button type="button" key={domain.name} className="secondary" disabled={Boolean(busy||activeOperation)} onClick={()=>void adoptProviderDomain(String(domain.name))}>{domain.name}</button>)}</div></div>}
             {baseDomainState?.mode==="custom"&&baseDomainState?.verified===false&&<p className="inlineStatus">Custom domain <b>{baseDomainState.domainName}</b> is attached but still needs Vercel verification. Add the DNS records below, then choose <b>Verify with Vercel</b>. The generated Vercel address remains active until verification succeeds.</p>}
             {baseDomainState?.mode==="custom"&&baseDomainState?.verified===true&&<p className="inlineStatus"><b>Verified:</b> Vercel has accepted {baseDomainState.domainName} and OrbitFS is using it as the active Base Panel address.</p>}
             {baseDomainMode==="custom"&&<div className="panel orbitBaseDnsPanel">
@@ -1009,6 +1034,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
         <div className="portalStatCard"><div><small>VERCEL</small><strong>{activeOperation.vercel_deployment_id||"Waiting"}</strong><span>{activeOperation.vercel_project_id||install.vercel_project_name||"Existing project"}</span></div></div>
         <div className="portalStatCard"><div><small>STARTED</small><strong>{activeOperation.created_at?new Date(activeOperation.created_at).toLocaleTimeString():"Now"}</strong><span>{activeOperation.created_at?new Date(activeOperation.created_at).toLocaleDateString():""}</span></div></div>
       </div>}
+      {activeOperation&&((Date.now()-Date.parse(String(activeOperation.heartbeat_at||activeOperation.updated_at||"")))>30*60*1000||activeOperation.error_code==="OPERATION_RECONCILIATION_REQUIRED")&&<div className="inlineStatus orbitBaseStatusError"><p><b>Recovery required.</b> The recorded operation retains its lock until its exact receipt is verified.</p><button type="button" className="secondary" disabled={Boolean(busy)} onClick={()=>void reconcileInterruptedOperation(String(activeOperation.id))}>{busy==="operation-reconcile"?"Reconciling…":"Reconcile operation"}</button></div>}
       {!activeOperation&&latestOperation?.error_detail&&<p className="inlineStatus orbitBaseStatusError"><b>{latestOperation.error_code||"Error"}:</b> {latestOperation.error_detail}</p>}
       <details className="orbitBaseOperations"><summary className="orbitBaseSummary"><b>Recent operations</b> · {operations.length}</summary><div className="orbitBaseOperationsList">{operations.slice(0,6).map((op:any)=><div className="listrow" key={op.id}><div><b>{label(op.action)} · {label(op.state)}</b><span>{op.error_detail||op.detail?.version||op.requested_release_id||"Deployment operation"}</span></div><span>{op.created_at?new Date(op.created_at).toLocaleString():""}</span></div>)}</div></details>
     </section>}
