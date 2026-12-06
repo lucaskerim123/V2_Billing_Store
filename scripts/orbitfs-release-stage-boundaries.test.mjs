@@ -277,3 +277,31 @@ test("receipt replay refuses uncertain or mismatched committed metadata",async()
   assert.equal(f.reports.length,0);
  }
 });
+
+test("preflight failures release only operations that have not started customer mutation",async()=>{
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ assert.match(ledger,/providerMutationAttempted:action==="update"\|\|action==="update_rollback"\?false:undefined/);
+ assert.match(ledger,/lease\.acquired&&\(!lease\.authorized&&!lease\.authorizationAttempted\|\|lease\.providerMutationAttempted===false\)/);
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const update=source.slice(source.indexOf("let basePatchResult:any=null"),source.indexOf("const parsed=await readBasePackage(release);",source.indexOf("let basePatchResult:any=null")));
+ assert.ok(update.indexOf("await markUpdateMutation()")<update.indexOf("await applyUpdateBaseDatabaseMigrations"));
+ for(const name of ["restoreBasePatchDeployment","rollbackEngineUpdatePayload"]){
+  const start=source.indexOf("async function "+name);
+  const end=source.indexOf("\nasync function ",start+1);
+  const body=source.slice(start,end);
+  assert.ok(body.indexOf("await markUpdateMutation()")>0);
+  assert.ok(body.indexOf("await markUpdateMutation()")<body.indexOf('"/rollback/"'));
+ }
+ const exports={};
+ const compiled=ts.transpileModule(read("src/lib/orbitfs-execution-context.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const {AsyncLocalStorage}=await import("node:async_hooks");
+ vm.runInNewContext(compiled,{exports,require:name=>{assert.equal(name,"node:async_hooks");return {AsyncLocalStorage};}});
+ let persisted=0;
+ const lease={acquired:true,authorized:true,providerMutationAttempted:false,persistMutationStart:async()=>{persisted++;}};
+ await exports.withExecutionLease(lease,async()=>{await exports.markUpdateMutation();await exports.markUpdateMutation();});
+ assert.equal(lease.providerMutationAttempted,true);
+ assert.equal(persisted,1);
+ await assert.rejects(exports.markUpdateMutation(),e=>e.code==="OPERATION_CONTEXT_REQUIRED");
+ const denied={acquired:true,authorized:false,providerMutationAttempted:false};
+ await assert.rejects(exports.withExecutionLease(denied,()=>exports.markUpdateMutation()),e=>e.code==="OPERATION_CONTEXT_REQUIRED");
+});
