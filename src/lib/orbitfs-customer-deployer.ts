@@ -718,7 +718,42 @@ async function registerInstalledBaseRoute(baseUrl:string,install:any,deploymentI
   if(body?.installation?.route!=="billing_store")fail("Deployed Base did not confirm the Billing Store installation route",502,"BASE_SETUP_ROUTE_REGISTRATION_FAILED",true);
   return body;
 }
-async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,patch:any,channel:string){
+async function basePatchProduction(install:any,projectId:string){
+  const project=await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId));
+  const deploymentId=String(project?.targets?.production?.id||project?.targets?.production?.uid||"");
+  if(String(project?.id||"")!==projectId||!deploymentId)fail("Base production identity could not be verified",409,"BASE_PATCH_PRODUCTION_UNVERIFIED");
+  return deploymentId;
+}
+async function verifyBasePatchDeployment(install:any,projectId:string,deploymentId:string){
+  const deployment=await vercelApi(String(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(deploymentId));
+  if(String(deployment?.id||deployment?.uid||"")!==deploymentId||String(deployment?.projectId||"")!==projectId||String(deployment?.readyState||deployment?.state||"").toUpperCase()!=="READY")fail("Base deployment identity or readiness could not be verified",409,"BASE_PATCH_DEPLOYMENT_UNVERIFIED");
+  return deployment;
+}
+async function verifyBasePatchPromotion(install:any,projectId:string,deploymentId:string){
+  for(let attempt=0;attempt<20;attempt++){
+    if(await basePatchProduction(install,projectId)===deploymentId)return;
+    await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+  fail("Base production did not converge to the recorded deployment",503,"BASE_PATCH_PROMOTION_UNVERIFIED");
+}
+async function restoreBasePatchDeployment(install:any,expectedCurrentId:string,targetId:string){
+  const projectId=String(install.vercel_project_id||"");
+  if(!projectId||!expectedCurrentId||!targetId||targetId===expectedCurrentId)fail("Exact Base rollback identities are required",409,"BASE_PATCH_ROLLBACK_TARGET_INVALID");
+  await verifyBasePatchDeployment(install,projectId,targetId);
+  if(await basePatchProduction(install,projectId)!==expectedCurrentId)fail("Base production changed; reconcile before rollback",409,"BASE_PATCH_PRODUCTION_CHANGED");
+  await requireSystem("rollback");
+  await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
+  await verifyBasePatchPromotion(install,projectId,targetId);
+  await ensureSelectedBaseVercelAliasOnDeployment(install,targetId);
+  return await verifyBasePatchDeployment(install,projectId,targetId);
+}
+async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,patch:any,channel:string,progress?:OperationProgress){
+  const lease=currentExecutionLease();
+  if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==String(release.id)||!lease.executionComponents?.includes("base")||!progress)fail("Base patch requires the exact tracked and authorized operation",409,"OPERATION_CONTEXT_REQUIRED");
+  const projectId=String(install.vercel_project_id||""),previousDeploymentId=String(install.vercel_deployment_id||"");
+  if(!projectId||!previousDeploymentId)fail("Existing Base deployment identity is missing",409,"BASE_PROJECT_NOT_FOUND");
+  await verifyBasePatchDeployment(install,projectId,previousDeploymentId);
+  if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed; reconcile before updating",409,"BASE_PATCH_PRODUCTION_CHANGED");
   const installedReleaseId=String(install.release_id||"").trim();
   if(!installedReleaseId)fail("Installed Base release identity is missing",409,"BASE_INSTALLATION_REQUIRED");
   const installedRelease=await exactRelease(installedReleaseId);
@@ -756,23 +791,32 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   await refreshBasePanelUrlEnv(install);
   const deploymentFiles=baseVercelDeploymentFiles(mergedFiles);
   const uploadedFiles=await uploadVercelDeploymentFiles(String(install.auth_user_id),deploymentFiles);
-  const previousDeploymentId=String(install.vercel_deployment_id||"").trim()||null;
   const body:any={
     name:install.vercel_project_name||`orbitfs-${String(install.installation_id||"").slice(-8)}`.toLowerCase(),
-    project:install.vercel_project_id,target:"production",files:uploadedFiles,
+    project:projectId,target:"production",autoAssignCustomDomains:false,files:uploadedFiles,
     projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(current.pkg.projectSettings||{}),nodeVersion:"22.x"},
     meta:{
       orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:"update-base-patch",
       orbitfsChannel:channel,orbitfsSourceCommit:String(bundle.sourceCommit||expectedSource(release)),
-      orbitfsInstallationRoute:"billing_store_updater"
+      orbitfsInstallationRoute:"billing_store_updater",orbitfsInstallationId:String(install.installation_id),orbitfsOperationId:lease!.operationId
     }
   };
+  if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed before submission",409,"BASE_PATCH_PRODUCTION_CHANGED");
+  await progress!("deploying",{basePatchPhase:"submitting",basePatchProjectId:projectId,basePatchPreviousDeploymentId:previousDeploymentId,basePatchReleaseId:String(release.id)});
   const created=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify(body)});
-  if(!created?.id&&!created?.uid)fail("Vercel did not return a Base patch deployment id",502);
+  if(!created?.id&&!created?.uid)fail("Vercel did not confirm the Base candidate; reconcile before retrying",503,"BASE_PATCH_RECONCILIATION_REQUIRED");
   const deploymentId=String(created.id||created.uid);
-  const ready=await waitForReady(String(install.auth_user_id),deploymentId);
-  if(String(ready?.readyState||ready?.state||"").toUpperCase()!=="READY")fail("Base patch deployment did not become ready",504);
+  await progress!("deploying",{basePatchPhase:"building",basePatchDeploymentId:deploymentId});
+  await waitForReady(String(install.auth_user_id),deploymentId);
+  const ready=await verifyBasePatchDeployment(install,projectId,deploymentId);
+  if(String(ready.target||"")!=="production"||String(ready.meta?.orbitfsOperationId||"")!==lease!.operationId||String(ready.meta?.orbitfsInstallationId||"")!==String(install.installation_id)||String(ready.meta?.orbitfsReleaseId||"")!==String(release.id)||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Base candidate did not match the authorized operation or pass build validation",409,"BASE_PATCH_STAGING_UNVERIFIED");
+  if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed before explicit promotion",409,"BASE_PATCH_PRODUCTION_CHANGED");
+  await requireSystem("update");
+  await progress!("promoting",{basePatchPhase:"promoting",basePatchDeploymentId:deploymentId});
+  await vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})});
+  await verifyBasePatchPromotion(install,projectId,deploymentId);
   const selectedBaseAlias=await ensureSelectedBaseVercelAliasOnDeployment(install,deploymentId);
+  await progress!("verifying",{basePatchPhase:"promoted",basePatchDeploymentId:deploymentId});
   const productionUrl=selectedBaseAlias?`https://${selectedBaseAlias}`:await resolveProductionUrl(install,ready);
   const deploymentUrl=productionUrl||(ready?.url?`https://${String(ready.url).replace(/^https?:\/\//,"")}`:install.deployment_url);
   return {deploymentId,deploymentUrl,previousDeploymentId,fileCount:deploymentFiles.length,patchFileCount:patchFiles.length,deleteCount:deletePaths.length};
@@ -1387,8 +1431,11 @@ export async function rollbackCustomerUpdate(install:any,reason:string){
       if(!install.vercel_project_id)fail("Customer Vercel project is unavailable for Base patch rollback",409);
       const previousDeploymentId=String(applied?.basePreviousDeploymentId||"").trim();
       if(!previousDeploymentId)fail("No previous Base deployment was recorded for this Update",409,"UPDATE_BASE_ROLLBACK_TARGET_MISSING");
-      await vercelApi(install.auth_user_id,`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/rollback/${encodeURIComponent(previousDeploymentId)}`,{method:"POST",body:JSON.stringify({})});
-      panelResult={vercel_deployment_id:previousDeploymentId,deployment_url:install.deployment_url||null};
+      const expectedCurrentId=String(applied?.basePatchDeploymentId||"");
+      if(expectedCurrentId!==String(install.vercel_deployment_id||""))fail("Applied Base patch does not match the registered deployment",409,"BASE_PATCH_ROLLBACK_TARGET_INVALID");
+      const restored=await restoreBasePatchDeployment(install,expectedCurrentId,previousDeploymentId);
+      const restoredUrl=await resolveProductionUrl(install,restored);
+      panelResult={vercel_deployment_id:previousDeploymentId,deployment_url:restoredUrl||(restored?.url?"https://"+String(restored.url).replace(/^https?:\/\//,""):install.deployment_url||null)};
     }
     const completedAt=new Date().toISOString();
     const rolledBackUpdate={...applied,rolledBackAt:completedAt,rollbackReason,restoredEngineDeploymentId:engineResult?.deploymentId||null,restoredBaseDeploymentId:panelResult?.vercel_deployment_id||null,databaseMigrations:"retained-forward-compatible"};
@@ -1627,7 +1674,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       if(appliesBase&&panel){
         await event(install,"update.base.started","info","Updater is applying the authorized Base file patch to the existing Base project",{releaseId:release.id,releaseVersion:release.version});
         basePatchAttempted=true;
-        basePatchResult=await applyBaseUpdatePatch(install,release,bundle,panel,requestedChannel);
+        basePatchResult=await applyBaseUpdatePatch(install,release,bundle,panel,requestedChannel,progress);
         await event(install,"update.base.completed","ok","Base file patch deployment completed",{releaseId:release.id,releaseVersion:release.version,deploymentId:basePatchResult.deploymentId,patchFileCount:basePatchResult.patchFileCount,deleteCount:basePatchResult.deleteCount});
       }
 
@@ -1702,9 +1749,10 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     }catch(updateError){
       const recovery:any={databaseMigrations:"forward-only",base:null,engine:null};
       if(locallyCommitted)throw Object.assign(updateError instanceof Error?updateError:new Error(errorMessage(updateError,"Update receipt failed")),{updateRecovery:{reconciliationRequired:true,reason:"provider and local state committed; retry the authoritative receipt rather than reverting"}});
+      if(basePatchAttempted&&!basePatchResult)recovery.base={ok:false,reconciliationRequired:true,reason:"Base candidate submission, build or promotion may be unresolved; retain the recorded operation checkpoint"};
       if(basePatchAttempted&&basePatchResult?.previousDeploymentId&&install.vercel_project_id){
         try{
-          await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/rollback/${encodeURIComponent(String(basePatchResult.previousDeploymentId))}`,{method:"POST",body:JSON.stringify({})});
+          await restoreBasePatchDeployment(install,String(basePatchResult.deploymentId),String(basePatchResult.previousDeploymentId));
           recovery.base={ok:true,restoredDeploymentId:basePatchResult.previousDeploymentId};
         }catch(recoveryError){recovery.base={ok:false,error:errorMessage(recoveryError,"Base patch recovery failed")}}
       }
