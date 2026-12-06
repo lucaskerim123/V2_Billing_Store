@@ -632,3 +632,42 @@ test("an uncertain promoting request without a restoration receipt cannot be tre
  await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
  assert.equal(f.finished.length,0);
 });
+
+
+function preservedLifecycleFixture(change){
+ return recoveryFixture({change:x=>{
+  const {authority,local,install}=x;
+  local.action="lifecycle";local.detail.authorityClaim.kind="lifecycle";local.detail.lifecycleAction="undeploy";
+  local.detail.jobId="job-1";local.detail.databaseProjectRef="db-1";local.vercel_project_id="prj_base";
+  local.detail.options={removeDatabase:false,removeStorage:false,releaseLicense:false};
+  authority.operation_kind="lifecycle";authority.authorization={lifecycleAction:"undeploy",releaseLicense:false};
+  const receipt={operationId:local.id,installationId:install.installation_id,licenseId:authority.license_id,action:"undeploy",jobId:"job-1",releaseLicense:false,activationStatus:"active"};
+  const job={id:"job-1",action:"undeploy",status:"completed",providerVerified:true,result:{jobId:"job-1"},plan:{installationId:install.installation_id,resources:{panel:{projectId:"prj_base"},database:{projectRef:"db-1"}}}};
+  install.vercel_project_id=null;install.vercel_deployment_id=null;install.state="awaiting_vercel";
+  x.setLifecycleReceipt(receipt);x.setLifecycleJob(job);
+  change?.(x,receipt,job);
+ }});
+}
+test("completed data-preserving lifecycle job can release its exact authority lock without repeating deletion",async()=>{
+ const f=preservedLifecycleFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(result.operation.result.jobId,"job-1");
+ assert.equal(f.finished[0][2].providerState,"lifecycle_verified");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.equal(f.reports.length,0);
+});
+test("lifecycle recovery rejects destructive, incomplete or unverified jobs",async()=>{
+ for(const change of [
+  x=>{x.local.detail.options.removeDatabase=true;},
+  (x,receipt)=>{receipt.releaseLicense=true;},
+  (x,receipt)=>{receipt.activationStatus="released";},
+  (x,receipt,job)=>{job.status="partial";},
+  (x,receipt,job)=>{job.providerVerified=false;},
+  (x,receipt,job)=>{job.plan.resources.panel.projectId="wrong";}
+ ]){
+  const f=preservedLifecycleFixture(change);
+  await assert.rejects(f.run(),e=>["PROVIDER_RECEIPT_REQUIRED","PROVIDER_RECONCILIATION_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);assert.equal(f.writes.length,0);
+ }
+});
