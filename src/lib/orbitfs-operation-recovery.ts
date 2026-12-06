@@ -1,7 +1,7 @@
 import {licenseDb} from "@/lib/license-api";
-import {masterRequest,finishExecutionLease} from "@/lib/master-api";
+import {masterRequest,finishExecutionLease,masterExecuteDeployment} from "@/lib/master-api";
 import {vercelApi} from "@/lib/orbitfs-deployment";
-import type {ExecutionLease} from "@/lib/orbitfs-execution-context";
+import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 
 const ACTIVE=["requested","authorising","validated","deploying","migrating","verifying","promoting"];
 const STALE_MS=30*60*1000;
@@ -9,6 +9,13 @@ const COMPLETED_RELEASE_ACTIONS=["deploy","redeploy","base_update","rollback","u
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail=(code:string,message:string,status=409)=>{throw Object.assign(new Error(message),{code,status});};
 function exact(value:unknown){return String(value||"");}
+function committedUpdateForReplay(install:any,operationId:string,local:any,claim:any,authority:any){
+ if(!["update","update_rollback"].includes(local.action)||authority.reported_phase||!authority.authorized_at)return null;
+ const rollback=local.action==="update_rollback";
+ const update=rollback?install.metadata?.rolledBackUpdate:install.metadata?.appliedUpdate;
+ if(update?.receiptRecoveryVersion!==1||exact(rollback?update.rollbackOperationId:update.operationId)!==operationId||exact(update.releaseId)!==exact(claim.releaseId)||!exact(update.sha256)||exact(update.sha256)!==exact(authority.authorization?.checksum)||exact(install.installation_id)!==claim.installationId||install.state!=="ready")return null;
+ return update;
+}
 export async function inspectOperationRecovery(install:any,operationId:string){
  if(!uuid.test(operationId))fail("OPERATION_ID_REQUIRED","Choose the exact operation to reconcile.",400);
  const {data:local,error}=await licenseDb().from("orbitfs_deployment_operations").select("*").eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
@@ -23,8 +30,9 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const stale=Date.now()-new Date(local.heartbeat_at||local.updated_at).getTime()>STALE_MS;
  const leaseStale=Date.now()-new Date(authority.heartbeat_at).getTime()>STALE_MS;
  const terminal=Boolean(authority.finished_at&&["completed","failed","reconciled"].includes(authority.outcome)&&authority.result?.providerSettled===true);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action))));
- return {local,claim,authority,receipt:response.receipt,stale,leaseStale,terminal,recoverable};
+ const replayable=Boolean(committedUpdateForReplay(install,operationId,local,claim,authority));
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable)));
+ return {local,claim,authority,receipt:response.receipt,stale,leaseStale,terminal,recoverable,replayable};
 }
 async function verifyProductionDeployment(install:any,projectId:string,deploymentId:string){
  if(!projectId||!deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","Exact project and deployment identities are required.");
@@ -57,6 +65,37 @@ function completedUpdateTargets(install:any,operationId:string,local:any,claim:a
  if(!targets.length||exact(receipt.project_id)!==targets[0].projectId||exact(receipt.deployment_id)!==targets[0].deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","The authoritative receipt does not match the recorded provider target.");
  return targets;
 }
+async function replayCommittedUpdate(install:any,operationId:string,local:any,claim:any,authority:any,lease:ExecutionLease){
+ const update=committedUpdateForReplay(install,operationId,local,claim,authority);
+ if(!update)fail("PROVIDER_RECEIPT_REQUIRED","A new-format committed Update receipt is required.");
+ const rollback=local.action==="update_rollback";
+ const scope=authority.authorization?.executionComponents;
+ const versions=rollback?update.restoredComponentVersions:update.componentVersions;
+ if(!Array.isArray(scope)||!scope.length||!versions||scope.some((component:string)=>!exact(versions[component])))fail("PROVIDER_RECEIPT_REQUIRED","Committed component versions are missing.");
+ const componentState=Object.fromEntries(scope.map((component:string)=>[component,{version:exact(versions[component]),status:"installed"}]));
+ const base=scope.includes("base"),engine=scope.some((component:string)=>component!=="base");
+ const baseId=base?exact(rollback?update.restoredBaseDeploymentId:update.basePatchDeploymentId):null;
+ const engineId=engine?exact(rollback?update.restoredEngineDeploymentId:update.engineDeploymentId):null;
+ const projectId=base?exact(install.vercel_project_id):exact(install.metadata?.updaterConnection?.engineProjectId);
+ const deploymentId=base?baseId:engineId;
+ const receipt={phase:"completed",action:rollback?"rollback":"update",release_id:claim.releaseId,project_id:projectId,deployment_id:deploymentId,components:componentState};
+ const targets=completedUpdateTargets(install,operationId,local,claim,authority,receipt);
+ for(const target of targets)await verifyProductionDeployment(install,target.projectId,target.deploymentId);
+ const readyAt=new Date(rollback?update.rolledBackAt:update.appliedAt);
+ const deploymentUrl=base?exact(install.deployment_url):exact(install.metadata?.updaterConnection?.engineHostUrl);
+ if(!Number.isFinite(readyAt.getTime())||!deploymentUrl||!exact(update.version)||!exact(update.channel)||!exact(install.release_version))fail("PROVIDER_RECEIPT_REQUIRED","Committed Update release metadata is incomplete.");
+ const history={id:operationId,installation_id:install.id,auth_user_id:install.auth_user_id,release_version:exact(update.version),release_id:exact(claim.releaseId),release_sha256:exact(update.sha256),source_commit:exact(update.sourceCommit)||null,vercel_deployment_id:deploymentId,panel_deployment_id:baseId,engine_deployment_id:engineId,deployment_url:deploymentUrl,action:receipt.action,release_type:"update",components:scope,status:"ready",ready_at:readyAt.toISOString()};
+ // Deterministic history identity makes recovery safe even if the original
+ // INSERT committed but its response was lost. Never overwrite existing history.
+ const historyWrite=await licenseDb().from("orbitfs_installation_releases").upsert(history,{onConflict:"id",ignoreDuplicates:true});
+ if(historyWrite.error)throw historyWrite.error;
+ const {data:saved,error}=await licenseDb().from("orbitfs_installation_releases").select("*").eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
+ if(error)throw error;
+ if(!saved||Object.entries(history).some(([key,value])=>key==="components"?JSON.stringify([...(Array.isArray(saved[key])?saved[key]:[])].sort())!==JSON.stringify([...scope].sort()):key==="ready_at"?new Date(saved[key]).getTime()!==readyAt.getTime():exact(saved[key])!==exact(value)))fail("PROVIDER_RECEIPT_REQUIRED","The existing operation history does not match the committed Update.");
+ const input={action:receipt.action,...(rollback?{rollbackScope:"update"}:{}),phase:"completed",releaseId:claim.releaseId,installationId:claim.installationId,userRef:install.auth_user_id,licenseId:claim.licenseId,channel:exact(update.channel),baseVersion:exact(install.release_version),productVersion:exact(install.release_version),previousVersion:rollback?exact(update.version):exact(install.release_version),deploymentId,deploymentUrl,projectId,projectName:base?install.vercel_project_name:install.metadata?.updaterConnection?.engineProjectName,componentState,components:componentState};
+ await withExecutionLease(lease,()=>masterExecuteDeployment(input));
+ return receipt;
+}
 export async function reconcileOperation(install:any,operationId:string){
  const state=await inspectOperationRecovery(install,operationId);
  const {local,claim,authority,receipt}=state;
@@ -70,6 +109,12 @@ export async function reconcileOperation(install:any,operationId:string){
    // are stale, and finish still verifies ownership transactionally.
    await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"},new Date(authority.heartbeat_at).toISOString());
    outcome="failed";
+  }else if(state.replayable){
+   const replayed=await replayCommittedUpdate(install,operationId,local,claim,authority,lease);
+   // Recording the exact terminal receipt renews the authoritative heartbeat.
+   // The receipt is immutable and binds this operation; finish the same owner.
+   await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"READY",deploymentId:exact(replayed.deployment_id)});
+   outcome="completed";
   }else{
    // Completed release recovery is read-only at the provider. Verify every
    // affected component before finishing; incomplete or legacy evidence stays locked.
@@ -85,7 +130,7 @@ export async function reconcileOperation(install:any,operationId:string){
   }
  }
  // Compare the previous heartbeat to avoid overwriting a newer local attempt.
- // No provider mutation, retry, deployment or migration is triggered here.
+ // No provider mutation, deployment or migration is triggered here. A committed Update may replay its exact receipt.
  const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:outcome==="completed"?"completed":"failed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString(),error_code:outcome==="completed"?null:"OPERATION_RECONCILED",error_detail:outcome==="completed"?null:"Authoritative terminal outcome: "+outcome,result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:outcome,providerReconciliationRequired:false,reconciledAt:new Date().toISOString()}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
  if(error)throw error;
  if(!operation)fail("OPERATION_STATE_CHANGED","Operation changed during reconciliation. Refresh before retrying.");
