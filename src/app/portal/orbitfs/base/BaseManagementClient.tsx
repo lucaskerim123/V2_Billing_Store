@@ -407,13 +407,13 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
     if(!install)return;
     if(activeOperation){setMsg(label(activeOperation.action)+" is already "+label(activeOperation.state)+". Deployment status below will update automatically.");return}
     if(action==="deploy"&&!releaseId&&!pendingBaseForceReinstall){releaseId=String(install.release_id||"");version=String(install.release_version||"");}
-    const actionLabel=action==="redeploy"?"Redeploy published Base":action==="rollback"?"Rollback Base":"Install Base";
+    const actionLabel=action==="redeploy"?"Redeploy installed Base":action==="rollback"?"Rollback Base":"Install Base";
     if(!confirmed){
       const target=version?" to "+version:"";
       const description=action==="rollback"
         ?"Roll back the current Base deployment through the authorised Base recovery flow. Enter a reason so the rollback is recorded in deployment history."
         :action==="redeploy"
-            ?"Redeploy the current published Base release in the existing customer Vercel project."
+            ?"Redeploy the exact installed Base baseline in the existing customer Vercel project. If a Base patch is installed, use System Updater recovery instead."
             :"Install the selected published Base release into the configured customer environment.";
       askConfirm({title:actionLabel+target+"?",description,confirmLabel:actionLabel,danger:action==="rollback",reasonRequired:action==="rollback"},reason=>void deploy(action,action==="rollback"?undefined:version,releaseId,true,reason));
       return;
@@ -438,7 +438,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       const r=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify(payload)});
       const j=await r.json().catch(()=>({}));
       if(r.ok){
-        setMsg(action==="redeploy"?"Published Base "+(latestBase||"release")+" redeployed in the existing Vercel project.":"OrbitFS "+actionLabel.toLowerCase()+" completed.");
+        setMsg(action==="redeploy"?"Installed Base "+(install.release_version||"release")+" redeployed in the existing Vercel project.":"OrbitFS "+actionLabel.toLowerCase()+" completed.");
         pollCount.current=0;
         await load();
         return;
@@ -732,7 +732,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
         <div>
           <span className="ob26Kicker">MY ORBITFS · BASE MANAGEMENT</span>
           <h1>Orbit Deployer</h1>
-          <p>Manage your installed Base release, live runtime, provider connections and recovery. Updates require explicit confirmation and License Manager authorization.</p>
+          <p>Manage your installed Base release, live runtime, provider connections and recovery. Existing system Updates are performed in System Updater.</p>
         </div>
         <div className="ob26HeaderActions">
           <span className={"state "+(validationReady?"ready":activeOperation?"current":"waiting")}>{validationReady?"RUNTIME HEALTHY":activeOperation?"OPERATION RUNNING":String(install.health_status||"NOT VERIFIED").toUpperCase()}</span>
