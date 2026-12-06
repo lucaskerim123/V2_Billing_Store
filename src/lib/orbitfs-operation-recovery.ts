@@ -1,7 +1,8 @@
 import {licenseDb} from "@/lib/license-api";
-import {masterRequest,finishExecutionLease,masterExecuteDeployment,masterRecordInstallationPanelDomain} from "@/lib/master-api";
+import {randomUUID} from "node:crypto";
+import {masterRequest,finishExecutionLease,masterExecuteDeployment,masterRecordInstallationPanelDomain,claimManualRestoration} from "@/lib/master-api";
 import {vercelApi} from "@/lib/orbitfs-deployment";
-import {verifiedInstalledInventory} from "@/lib/orbitfs-customer-deployer";
+import {verifiedInstalledInventory,prepareManualUpdateRestoration} from "@/lib/orbitfs-customer-deployer";
 import {verifyPreservedLifecycleRecovery} from "@/lib/orbitfs-lifecycle";
 import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 
@@ -102,8 +103,10 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const combinedSubmissions=combinedInterruptedSubmissions(install,operationId,local,claim,authority);
  const lifecycle=completedLifecycleReceipt(local,claim,authority,response.lifecycleReceipt);
  const domainReplay=unreportedDomainRequest(install,local,claim,authority);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
- return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,submission,combinedSubmissions};
+ const restorationPlan=manualRestorationPlan(install,local,claim,authority);
+ const restorationAvailable=ACTIVE.includes(local.state)&&stale&&leaseStale&&Boolean(restorationPlan);
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&!authority.authorization?.recoveryFence&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
+ return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,submission,combinedSubmissions,restorationAvailable,restorationPlan};
 }
 const domainHost=(value:unknown)=>exact(value).trim().toLowerCase().replace(/^https:\/\//,"").replace(/\/$/,"");
 const validDomainHost=(value:string)=>value.length<=253&&/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
@@ -358,5 +361,43 @@ export async function reconcileOperation(install:any,operationId:string){
  const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:outcome==="completed"?"completed":"failed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString(),error_code:outcome==="completed"?null:"OPERATION_RECONCILED",error_detail:outcome==="completed"?null:"Authoritative terminal outcome: "+outcome,result:{...(local.result||{}),...(local.action==="lifecycle"&&local.detail?.jobId?{jobId:local.detail.jobId}:{}),authorityOperationId:operationId,authorityOutcome:outcome,providerReconciliationRequired:false,...(recoveredCandidate?{recoveredCandidate}:{}),...(recoveredCandidates?{recoveredCandidates}:{}),reconciledAt:new Date().toISOString()}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
  if(error)throw error;
  if(!operation)fail("OPERATION_STATE_CHANGED","Operation changed during reconciliation. Refresh before retrying.");
+ return {operation,replayed:false};
+}
+
+
+type RestorationTarget={projectId:string;previousDeploymentId:string;candidateDeploymentId:string};
+function manualRestorationPlan(install:any,local:any,claim:any,authority:any):Record<string,RestorationTarget>|null{
+ const detail=local.detail,auth=authority.authorization,inventory=auth?.installedInventorySnapshot,scope=auth?.executionComponents;
+ if(local.action!=="update"||claim.kind!=="system_update"||!authority.authorized_at||authority.finished_at||(authority.reported_phase&&authority.reported_phase!=="failed")||auth?.providerTargetReceiptVersion!==1||!inventory?.componentVersions||detail?.updateStagePlanVersion!==1||detail.updateDatabaseCompleted!==true||install.state!=="ready"||exact(install.installation_id)!==claim.installationId||install.metadata?.appliedUpdate?.operationId===local.id||!Array.isArray(scope)||!scope.length||scope.some((c:unknown)=>!["base","engine-shared","mcp","apex","studio"].includes(exact(c)))||new Set(scope).size!==scope.length||!Array.isArray(detail.components)||JSON.stringify([...detail.components].sort())!==JSON.stringify([...scope].sort()))return null;
+ const groups=[...(scope.includes("base")?["base"]:[]),...(scope.some((c:string)=>c!=="base")?["engine"]:[])];
+ const plan:Record<string,RestorationTarget>={};
+ let promoted=false;
+ for(const group of groups){
+  const prefix=group==="base"?"basePatch":"engine";
+  const phase=exact(detail[prefix+"Phase"]),submission=detail[prefix+"Submission"];
+  const projectId=exact(inventory[group+"ProjectId"]),previousDeploymentId=exact(inventory[group+"DeploymentId"]),candidateDeploymentId=exact(detail[group==="base"?"basePatchDeploymentId":"engineDeploymentId"]);
+  if(!["staged","promoting","promoted","committed"].includes(phase)||!projectId||!previousDeploymentId||!candidateDeploymentId||candidateDeploymentId===previousDeploymentId||exact(submission?.projectId)!==projectId||exact(submission?.previousDeploymentId)!==previousDeploymentId||exact(submission?.installationId)!==claim.installationId||exact(submission?.releaseId)!==claim.releaseId||!(Date.now()-Date.parse(exact(submission?.startedAt))>STALE_MS))return null;
+  if(phase!=="staged")promoted=true;
+  plan[group]={projectId,previousDeploymentId,candidateDeploymentId};
+ }
+ return promoted?plan:null;
+}
+/** Explicit customer-confirmed restoration; no new builds, migrations or resource deletion. */
+export async function restoreInterruptedUpdate(install:any,operationId:string){
+ const state=await inspectOperationRecovery(install,operationId);
+ const {local,claim,authority,restorationPlan:plan}=state;
+ if(!state.restorationAvailable||!plan)fail("PROVIDER_RECONCILIATION_REQUIRED","No exact stale partial promotion is available for manual restoration.");
+ // Verify every candidate, predecessor and inventory checkpoint before claiming
+ // or changing any customer infrastructure. The executor rechecks after fencing.
+ const prepared=await prepareManualUpdateRestoration(install,plan,authority,local);
+ const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,releaseId:claim.releaseId,kind:claim.kind,acquisitionAttempted:true,acquired:true,authorized:true,reported:false,notApplicable:false,providerMutationAttempted:true,recoveryToken:randomUUID(),executionComponents:authority.authorization.executionComponents};
+ await claimManualRestoration(lease,plan,new Date(authority.heartbeat_at).toISOString());
+ await withExecutionLease(lease,()=>prepared.restore());
+ if(!samePriorInventory(authority.authorization.installedInventorySnapshot,await verifiedInstalledInventory(install)))fail("PROVIDER_RECONCILIATION_REQUIRED","Restoration has not verified the entire prior inventory; ownership remains fenced.");
+ await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"manual_restoration_verified"});
+ const stamp=new Date().toISOString();
+ const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:"failed",completed_at:stamp,updated_at:stamp,error_code:"OPERATION_RESTORED",error_detail:"Prior production restored and verified; no database migrations were reversed.",result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:"failed",providerReconciliationRequired:false,manualRestoration:plan,reconciledAt:stamp}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
+ if(error)throw error;
+ if(!operation)fail("OPERATION_STATE_CHANGED","Restoration is authoritative; reconcile the local terminal record.");
  return {operation,replayed:false};
 }
