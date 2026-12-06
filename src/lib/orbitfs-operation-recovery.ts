@@ -16,6 +16,26 @@ function committedUpdateForReplay(install:any,operationId:string,local:any,claim
  if(update?.receiptRecoveryVersion!==1||exact(rollback?update.rollbackOperationId:update.operationId)!==operationId||exact(update.releaseId)!==exact(claim.releaseId)||!exact(update.sha256)||exact(update.sha256)!==exact(authority.authorization?.checksum)||exact(install.installation_id)!==claim.installationId||install.state!=="ready")return null;
  return update;
 }
+// A terminal staged build can be abandoned only when the complete authorized
+// scope uses one provider project, the migration phase is known complete and
+// promotion was never requested. Combined/partially promoted updates stay locked.
+function interruptedUpdateSubmission(install:any,operationId:string,local:any,claim:any,authority:any){
+ if(local.action!=="update"||claim.kind!=="system_update"||!authority.authorized_at||authority.finished_at||(authority.reported_phase&&authority.reported_phase!=="failed")||local.detail?.updateDatabaseCompleted!==true||install.state!=="ready"||exact(install.installation_id)!==claim.installationId)return null;
+ const components=authority.authorization?.executionComponents;
+ const allowed=["base","engine-shared","mcp","apex","studio"];
+ if(!Array.isArray(components)||!components.length||components.some((c:unknown)=>!allowed.includes(exact(c)))||new Set(components).size!==components.length)return null;
+ const base=components.includes("base");
+ if(base&&components.length!==1)return null;
+ const detail=local.detail;
+ const prefix=base?"basePatch":"engine";
+ const submission=detail[prefix+"Submission"];
+ const phase=exact(detail[prefix+"Phase"]);
+ const projectId=base?exact(install.vercel_project_id):exact(install.metadata?.updaterConnection?.engineProjectId);
+ const previousDeploymentId=base?exact(install.vercel_deployment_id):exact(install.metadata?.updaterConnection?.engineDeploymentId);
+ const startedAt=Date.parse(exact(submission?.startedAt));
+ if(!["submitting","building"].includes(phase)||!projectId||!previousDeploymentId||exact(submission?.projectId)!==projectId||exact(submission?.previousDeploymentId)!==previousDeploymentId||exact(submission?.releaseId)!==claim.releaseId||exact(submission?.installationId)!==claim.installationId||!Number.isFinite(startedAt)||Date.now()-startedAt<STALE_MS)return null;
+ return {operationId,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId:exact(detail[base?"basePatchDeploymentId":"engineDeploymentId"]),componentGroup:base?"base":"engine"};
+}
 export async function inspectOperationRecovery(install:any,operationId:string){
  if(!uuid.test(operationId))fail("OPERATION_ID_REQUIRED","Choose the exact operation to reconcile.",400);
  const {data:local,error}=await licenseDb().from("orbitfs_deployment_operations").select("*").eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
@@ -31,14 +51,33 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const leaseStale=Date.now()-new Date(authority.heartbeat_at).getTime()>STALE_MS;
  const terminal=Boolean(authority.finished_at&&["completed","failed","reconciled"].includes(authority.outcome)&&authority.result?.providerSettled===true);
  const replayable=Boolean(committedUpdateForReplay(install,operationId,local,claim,authority));
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable)));
- return {local,claim,authority,receipt:response.receipt,stale,leaseStale,terminal,recoverable,replayable};
+ const submission=interruptedUpdateSubmission(install,operationId,local,claim,authority);
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission))));
+ return {local,claim,authority,receipt:response.receipt,stale,leaseStale,terminal,recoverable,replayable,submission};
 }
 async function verifyProductionDeployment(install:any,projectId:string,deploymentId:string){
  if(!projectId||!deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","Exact project and deployment identities are required.");
  const deployment=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(deploymentId));
  const project=await vercelApi(exact(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId));
  if(exact(deployment?.projectId)!==projectId||exact(deployment?.id||deployment?.uid)!==deploymentId||exact(deployment?.readyState||deployment?.state).toUpperCase()!=="READY"||exact(project?.id)!==projectId||exact(project?.targets?.production?.id||project?.targets?.production?.uid)!==deploymentId)fail("PROVIDER_RECONCILIATION_REQUIRED","The exact recorded deployment is not confirmed as the current production target.");
+}
+async function verifyInterruptedCandidate(install:any,submission:NonNullable<ReturnType<typeof interruptedUpdateSubmission>>){
+ const matches=(candidate:any)=>exact(candidate?.projectId)===submission.projectId&&exact(candidate?.target)==="production"&&exact(candidate?.meta?.orbitfsOperationId)===submission.operationId&&exact(candidate?.meta?.orbitfsInstallationId)===submission.installationId&&exact(candidate?.meta?.orbitfsReleaseId)===submission.releaseId;
+ let candidateId=submission.candidateId;
+ if(!candidateId){
+  const query=new URLSearchParams({projectId:submission.projectId,limit:"100",since:String(Math.max(0,submission.startedAt-60_000))});
+  const page=await vercelApi(exact(install.auth_user_id),"/v6/deployments?"+query.toString());
+  if(!Array.isArray(page?.deployments)||page?.pagination?.next)fail("PROVIDER_RECONCILIATION_REQUIRED","The provider candidate search is incomplete; ownership remains active.");
+  const matching=page.deployments.filter(matches);
+  if(matching.length!==1)fail("PROVIDER_RECONCILIATION_REQUIRED","Exactly one matching provider candidate is required.");
+  candidateId=exact(matching[0]?.uid||matching[0]?.id);
+ }
+ if(!candidateId||candidateId===submission.previousDeploymentId)fail("PROVIDER_RECONCILIATION_REQUIRED","The candidate identity cannot be verified.");
+ const candidate=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(candidateId));
+ const providerState=exact(candidate?.readyState||candidate?.state).toUpperCase();
+ if(exact(candidate?.id||candidate?.uid)!==candidateId||!matches(candidate)||!["ERROR","CANCELED","CANCELLED"].includes(providerState))fail("PROVIDER_RECONCILIATION_REQUIRED","The exact candidate has not reached a confirmed failed terminal state. Ownership remains active.");
+ await verifyProductionDeployment(install,submission.projectId,submission.previousDeploymentId);
+ return {projectId:submission.projectId,deploymentId:candidateId,previousDeploymentId:submission.previousDeploymentId,providerState,componentGroup:submission.componentGroup};
 }
 function completedUpdateTargets(install:any,operationId:string,local:any,claim:any,authority:any,receipt:any){
  const rollback=local.action==="update_rollback";
@@ -102,12 +141,20 @@ export async function reconcileOperation(install:any,operationId:string){
  if(!ACTIVE.includes(local.state))return {operation:local,replayed:true};
  if(!state.recoverable)fail("PROVIDER_RECONCILIATION_REQUIRED","This operation is still reporting progress or lacks a safe terminal receipt. Its lock remains active.");
  let outcome=String(authority.outcome||"");
+ let recoveredCandidate:Awaited<ReturnType<typeof verifyInterruptedCandidate>>|null=null;
  if(!state.terminal){
   const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,releaseId:claim.releaseId,kind:claim.kind,acquisitionAttempted:true,acquired:true,authorized:Boolean(authority.authorized_at),reported:authority.reported_phase==="completed",notApplicable:false};
   if(!authority.authorized_at){
    // Provider execution was never authorized. The local and remote heartbeats
    // are stale, and finish still verifies ownership transactionally.
    await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"},new Date(authority.heartbeat_at).toISOString());
+   outcome="failed";
+  }else if(state.submission&&!state.replayable){
+   // No provider mutation, new deployment, promotion or database reversal.
+   // The authority heartbeat must still be the same when finishing the lease.
+   if(authority.reported_phase==="failed"&&(!receipt||receipt.phase!=="failed"||receipt.action!=="update"||exact(receipt.release_id)!==exact(claim.releaseId)))fail("PROVIDER_RECEIPT_REQUIRED","The authoritative failure receipt does not match the exact operation.");
+   recoveredCandidate=await verifyInterruptedCandidate(install,state.submission);
+   await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"candidate_failed_prior_ready",deploymentId:recoveredCandidate.deploymentId},new Date(authority.heartbeat_at).toISOString());
    outcome="failed";
   }else if(state.replayable){
    const replayed=await replayCommittedUpdate(install,operationId,local,claim,authority,lease);
@@ -131,7 +178,7 @@ export async function reconcileOperation(install:any,operationId:string){
  }
  // Compare the previous heartbeat to avoid overwriting a newer local attempt.
  // No provider mutation, deployment or migration is triggered here. A committed Update may replay its exact receipt.
- const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:outcome==="completed"?"completed":"failed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString(),error_code:outcome==="completed"?null:"OPERATION_RECONCILED",error_detail:outcome==="completed"?null:"Authoritative terminal outcome: "+outcome,result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:outcome,providerReconciliationRequired:false,reconciledAt:new Date().toISOString()}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
+ const {data:operation,error}=await licenseDb().from("orbitfs_deployment_operations").update({state:outcome==="completed"?"completed":"failed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString(),error_code:outcome==="completed"?null:"OPERATION_RECONCILED",error_detail:outcome==="completed"?null:"Authoritative terminal outcome: "+outcome,result:{...(local.result||{}),authorityOperationId:operationId,authorityOutcome:outcome,providerReconciliationRequired:false,...(recoveredCandidate?{recoveredCandidate}:{}),reconciledAt:new Date().toISOString()}}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();
  if(error)throw error;
  if(!operation)fail("OPERATION_STATE_CHANGED","Operation changed during reconciliation. Refresh before retrying.");
  return {operation,replayed:false};
