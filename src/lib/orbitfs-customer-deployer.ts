@@ -803,7 +803,7 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
     }
   };
   if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed before submission",409,"BASE_PATCH_PRODUCTION_CHANGED");
-  await progress!("deploying",{basePatchPhase:"submitting",basePatchProjectId:projectId,basePatchPreviousDeploymentId:previousDeploymentId,basePatchReleaseId:String(release.id)});
+  await progress!("deploying",{basePatchPhase:"submitting",basePatchProjectId:projectId,basePatchPreviousDeploymentId:previousDeploymentId,basePatchReleaseId:String(release.id),basePatchSubmission:{projectId,previousDeploymentId,releaseId:String(release.id),installationId:String(install.installation_id),startedAt:new Date().toISOString()}});
   const created=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify(body)});
   if(!created?.id&&!created?.uid)fail("Vercel did not confirm the Base candidate; reconcile before retrying",503,"BASE_PATCH_RECONCILIATION_REQUIRED");
   const deploymentId=String(created.id||created.uid);
@@ -1176,7 +1176,10 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   if(initial.id!==previousDeploymentId)fail("Engine production changed after authorization",409,"ENGINE_PRODUCTION_CHANGED");
   const uploaded=await uploadVercelDeploymentFiles(String(install.auth_user_id),files);
   const metadataEnv={ORBITFS_APP_VERSION:String(release.version),ORBITFS_ENGINE_RELEASE_ID:String(release.id),ORBITFS_RELEASE_CHANNEL:channel,ORBITFS_UPDATE_CHANNEL:channel,ORBITFS_BASE_VERSION:String(install.release_version)};
-  await writeEngineCheckpoint(install,lease.operationId,{...checkpoint,phase:"submitting"});
+  if(!progress)fail("Engine update requires a durable operation progress recorder",409,"OPERATION_CONTEXT_REQUIRED");
+  const engineSubmission={projectId,previousDeploymentId,releaseId:String(release.id),installationId:String(install.installation_id),startedAt:new Date().toISOString()};
+  await writeEngineCheckpoint(install,lease.operationId,{...checkpoint,phase:"submitting",submission:engineSubmission});
+  await progress!("deploying",{enginePhase:"submitting",engineSubmission,engineProjectId:projectId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
   const created=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify({
     name:projectName,project:projectId,target:"production",autoAssignCustomDomains:false,files:uploaded,
     env:metadataEnv,build:{env:metadataEnv},
@@ -1185,9 +1188,9 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   })});
   const deploymentId=String(created?.id||created?.uid||"");
   if(!deploymentId)fail("Vercel did not confirm the Engine candidate; reconcile before retrying",503,"ENGINE_DEPLOYMENT_RECONCILIATION_REQUIRED");
-  const staged={...checkpoint,candidateDeploymentId:deploymentId,phase:"building"};
+  const staged={...checkpoint,submission:engineSubmission,candidateDeploymentId:deploymentId,phase:"building"};
   await writeEngineCheckpoint(install,lease.operationId,staged);
-  await progress?.("deploying",{engineProjectId:projectId,engineDeploymentId:deploymentId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
+  await progress!("deploying",{enginePhase:"building",engineProjectId:projectId,engineDeploymentId:deploymentId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
   await waitForReady(String(install.auth_user_id),deploymentId);
   const ready=await verifyEngineDeployment(install,deploymentId,projectId);
   if(String(ready.target||"")!=="production"||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Engine candidate did not pass production build validation",409,"ENGINE_STAGING_UNVERIFIED");
@@ -1197,7 +1200,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   await signedEngineHealth(install,deploymentUrl!,projectId);
   await requireSystem("update");
   await writeEngineCheckpoint(install,lease.operationId,{...staged,phase:"promoting"});
-  await progress?.("promoting",{engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
+  await progress!("promoting",{enginePhase:"promoting",engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
   // This is part of the customer's explicit authorized Update operation,
   // not an automatic build/commit deployment.
   await vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})});
@@ -1208,6 +1211,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   const nextEngine={version,releaseId:String(release.id),sha256,sourceCommit,components:[...new Set([...(checkpoint.previousEngine.components||[]),...components])],componentVersions,fileInventory:files.map(({file,component,sha256,size})=>({file,component,sha256,size})),deploymentId,activatedAt:new Date().toISOString()};
   await commitEngineInventory(install,previousDeploymentId,{state:"ready",hostUrl,deploymentId,deploymentUrl,releaseVersion:version,releaseId:String(release.id),releaseChannel:channel,releaseSha256:sha256,releaseSourceCommit:sourceCommit,releaseFileCount:files.length,distribution:"orbitfs-store-package-v1",updaterConnected:true,pendingDeploymentId:null,pendingDeploymentUrl:null,pendingReleaseId:null,pendingReleaseVersion:null,pendingReleaseInventory:null,pendingReleaseComponents:[],pendingReleaseComponentVersions:{}},nextEngine,components);
   await writeEngineCheckpoint(install,lease.operationId,{...staged,phase:"committed"});
+  await progress!("verifying",{enginePhase:"committed",engineProjectId:projectId,engineDeploymentId:deploymentId,engineCheckpointId:lease.operationId});
   return {deploymentId,deploymentUrl,hostUrl,state:"ready",previousDeploymentId,componentVersions,checkpointId:lease.operationId,updatePlan:{executor:"orbitfs-updater-v2",components,projectId}};
 }
 async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:string|null,attemptedReleaseId?:string){
@@ -1677,7 +1681,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       }
       await event(install,"update.database.completed","ok","Update database migration check completed",{releaseId:release.id,releaseVersion:release.version,databaseMigrations:databaseResult});
 
-      await progress?.("deploying",{releaseId:String(release.id),components});
+      await progress?.("deploying",{releaseId:String(release.id),components,updateDatabaseCompleted:true});
       if(appliesBase&&panel){
         await event(install,"update.base.started","info","Updater is applying the authorized Base file patch to the existing Base project",{releaseId:release.id,releaseVersion:release.version});
         basePatchAttempted=true;
