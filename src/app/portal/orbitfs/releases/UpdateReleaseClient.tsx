@@ -26,7 +26,7 @@ type UpdateProgress={
 };
 type Stage=1|2|3|4|5;
 type UpdateMode="update"|"rollback";
-type ConfirmState={kind:"install"|"repair"|"rollback"|"reconcile"|"restore";title:string;description:string;confirmLabel:string;danger?:boolean;operationId?:string;restorationPlan?:Record<string,unknown>}|null;
+type ConfirmState={kind:"install"|"repair"|"rollback"|"reconcile"|"restore";title:string;description:string;confirmLabel:string;danger?:boolean;operationId?:string;installationId?:string;releaseId?:string;restorationPlan?:Record<string,unknown>}|null;
 const idOf=(release:Release|null|undefined)=>String(release?.id||release?.releaseId||"");
 const versionOf=(release:Release|null|undefined)=>String(release?.version||"");
 const dateLabel=(raw:unknown)=>{if(!raw)return "";const date=new Date(String(raw));return Number.isNaN(date.getTime())?"":date.toLocaleString()};
@@ -185,7 +185,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     });
   const releases=publishedUpdates.filter(release=>String(release.channel||"stable")===channel);
   const selected=releases.find(release=>idOf(release)===selectedId)||null;
-  const applied=progress?.appliedUpdate||data?.normalUpdate?.applied||install?.metadata?.appliedUpdate||null;
+  const applied=progress?.installationId===install?.id?progress?.appliedUpdate||null:install?.metadata?.appliedUpdate||null;
   const appliedVersion=String(applied?.version||"");
   const appliedId=String(applied?.releaseId||"");
   const appliedChannel=String(applied?.channel||channel||installedChannel||"stable");
@@ -309,7 +309,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
 
   // Recover a running update after a page reload using only recorded event history.
   useEffect(()=>{
-    if(!progress||!install||requestInFlight.current||stage!==2||progressTarget)return;
+    if(!progress||!install||progress.installationId!==install.id||requestInFlight.current||stage!==2||progressTarget)return;
     const chronological=progress.events.filter(event=>isUpdateEvent(event,"update")&&event.releaseId);
     const latestStart=chronological.find(event=>event.type==="update.started");
     if(!latestStart)return;
@@ -324,10 +324,11 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     }
   },[progress?.installationId,progress?.events?.[0]?.id,install?.id,stage,progressTarget]);
 
-  async function reconcileInterruptedOperation(confirmed=false){
-    const operationId=String(data?.activeOperation?.id||"");
+  async function reconcileInterruptedOperation(confirmed=false,confirmation?:ConfirmState){
+    const operationId=String(confirmed?confirmation?.operationId||"":activeOperation?.id||"");
     if(!install?.id||!operationId||busy)return;
-    if(!confirmed){setConfirmState({kind:"reconcile",title:"Reconcile interrupted operation?",description:"Verify the exact authority receipt and provider state without redeploying. Uncertain operations retain ownership.",confirmLabel:"Reconcile"});return}
+    if(confirmed&&(confirmation?.installationId!==install.id||activeOperation?.id!==operationId)){setMessage("The active operation changed. Review recovery again.");return;}
+    if(!confirmed){setConfirmState({kind:"reconcile",title:"Reconcile interrupted operation?",description:"Verify the exact authority receipt and provider state without redeploying. Uncertain operations retain ownership.",confirmLabel:"Reconcile",operationId,installationId:String(install.id)});return}
     setBusy("reconcile");setMessage("");
     try{
       const res=await fetch("/api/orbitfs/installations/"+encodeURIComponent(String(install.id))+"/operations/reconcile",{method:"POST",headers:{...(await headers()),"content-type":"application/json"},body:JSON.stringify({operationId,confirm:true})});
@@ -337,8 +338,9 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
     finally{setBusy("")}
   }
   async function restoreInterruptedPromotion(confirmed=false,confirmation?:ConfirmState){
-    const operationId=String(confirmed?confirmation?.operationId||"":data?.activeOperation?.id||"");
+    const operationId=String(confirmed?confirmation?.operationId||"":activeOperation?.id||"");
     if(!install?.id||!operationId||busy)return;
+    if(confirmed&&(confirmation?.installationId!==install.id||activeOperation?.id!==operationId)){setMessage("The active operation changed. Review restoration again.");return;}
     setBusy("restore");setMessage("");
     try{
       const endpoint="/api/orbitfs/installations/"+encodeURIComponent(String(install.id))+"/operations/reconcile";
@@ -347,7 +349,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
         const info=await response.json().catch(()=>({}));
         if(!response.ok||!info.restorationAvailable)throw Error(info.error||"No exact stale promotion is eligible for restoration.");
         const targets=Object.entries(info.restorationPlan||{}).map(([group,target]:[string,any])=>group+": "+String(target.previousDeploymentId)).join("; ");
-        setConfirmState({kind:"restore",title:"Restore previous production deployments?",description:"License Manager will fence the interrupted Update and authorize restoration only to the recorded predecessor deployments ("+targets+"). Existing customer data and completed migrations are preserved. No new deployment is built. Unverified or changed targets will remain locked.",confirmLabel:"Restore previous production",danger:true,operationId,restorationPlan:info.restorationPlan});
+        setConfirmState({kind:"restore",title:"Restore previous production deployments?",description:"License Manager will fence the interrupted Update and authorize restoration only to the recorded predecessor deployments ("+targets+"). Existing customer data and completed migrations are preserved. No new deployment is built. Unverified or changed targets will remain locked.",confirmLabel:"Restore previous production",danger:true,operationId,installationId:String(install.id),restorationPlan:info.restorationPlan});
         return;
       }
       const response=await fetch(endpoint,{method:"POST",headers:{...(await headers()),"content-type":"application/json"},body:JSON.stringify({operationId,action:"restore",confirm:true,confirmRestoration:true,restorationPlan:confirmation?.restorationPlan})});
@@ -406,6 +408,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       const response=await res.json().catch(()=>({}));
       if(!res.ok)throw Error(response.error||"The Update request was not completed.");
       await refreshProgress(String(install.id));
+      if(response.operation?.result?.notApplicable===true){setMessage("No installed and licensed components were applicable. No Update was installed.");setProgressTarget("");setStage(2);navigate("catalog");await load(true);return;}
       setMessage("Update v"+version+" completed. Confirmed installation details are shown below.");
       setRecoveryOpen(false);setStage(5);
       navigate("installed");
@@ -442,6 +445,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       const response=await res.json().catch(()=>({}));
       if(!res.ok)throw Error(response.error||"The Update repair request was not completed.");
       await refreshProgress(String(install.id));
+      if(response.operation?.result?.notApplicable===true){setMessage("No installed and licensed components were applicable. No repair was performed.");setProgressTarget("");setStage(5);navigate("recovery");await load(true);return;}
       setMessage("Update v"+appliedVersion+" was re-applied through the verified update workflow.");
       setStage(5);
       navigate("installed");
@@ -793,7 +797,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       if(kind==="install")void beginInstall(true);
       if(kind==="repair")void repairAppliedUpdate(true);
       if(kind==="rollback")void rollback(true);
-      if(kind==="reconcile")void reconcileInterruptedOperation(true);
+      if(kind==="reconcile")void reconcileInterruptedOperation(true,confirmState);
       if(kind==="restore")void restoreInterruptedPromotion(true,confirmState);
     }}
   />
