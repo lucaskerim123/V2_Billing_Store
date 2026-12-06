@@ -181,7 +181,8 @@ export async function runBaseLifecycleOperation(input:{
       result:{
         installationId:installation?.installation_id||install.installation_id||null,
         releaseId:lease.releaseId||null,
-        releaseVersion:action==="update"?installation?.metadata?.appliedUpdate?.version||null:action==="update_rollback"?installation?.metadata?.rolledBackUpdate?.version||null:installation?.release_version||null,
+        notApplicable:lease.notApplicable===true,
+        releaseVersion:action==="update"?(lease.notApplicable?null:installation?.metadata?.appliedUpdate?.version||null):action==="update_rollback"?installation?.metadata?.rolledBackUpdate?.version||null:installation?.release_version||null,
         projectId:verifiedTarget?.projectId||null,
         deploymentId:verifiedTarget?.deploymentId||null,
         verifiedTargets
