@@ -498,3 +498,20 @@ test("combined recovery retains ownership for a live promotion, missing restorat
   assert.equal(f.writes.length,0);
  }
 });
+
+
+test("combined Updates stage both candidates before either production promotion",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const update=source.slice(source.indexOf("let basePatchResult:any=null"),source.indexOf("const parsed=await readBasePackage(release);",source.indexOf("let basePatchResult:any=null")));
+ const baseStage=update.indexOf("stagedBase=await applyBaseUpdatePatch");
+ const engineStage=update.indexOf("stagedEngine=await applyEngineUpdatePayload");
+ const basePromote=update.indexOf("basePatchResult=await stagedBase.promote()");
+ const enginePromote=update.indexOf("engineResult=await stagedEngine.promote()");
+ assert.ok(baseStage>0&&engineStage>baseStage&&basePromote>engineStage&&enginePromote>basePromote);
+ for(const [start,end,phase] of [["async function applyBaseUpdatePatch","function expectedEngineProjectName","basePatchPhase"],["async function applyEngineUpdatePayload","async function prepareEngineRollback","enginePhase"]]){
+  const body=source.slice(source.indexOf(start),source.indexOf(end));
+  const stage=body.indexOf(phase+':"staged"'),deferred=body.indexOf("promote:async()=>"),promotion=body.indexOf('"/promote/"');
+  assert.ok(stage>0&&deferred>stage&&promotion>deferred);
+  assert.ok(body.indexOf("await heartbeatExecutionLease",deferred)<promotion);
+ }
+});
