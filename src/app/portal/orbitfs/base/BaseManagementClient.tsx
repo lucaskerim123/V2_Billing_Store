@@ -744,7 +744,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
         <summary><span>System summary</span><small>Installed version, latest published Base, Supabase and Vercel</small><span aria-hidden="true">▾</span></summary>
         <div className="ob26Snapshot">
         <div className="ob26Metric"><small>Installed Base</small><strong>v{install.release_version||"Unknown"}</strong><span>{install.release_channel||selectedChannel} channel</span></div>
-        <div className="ob26Metric"><small>Latest published</small><strong>{latestBase?"v"+latestBase:"Not verified"}</strong><span>{baseUpdateAvailable?"Update available":sameVersionBaseRevisionAvailable?"Repackaged release available":"Check release catalog"}</span></div>
+        <div className="ob26Metric"><small>Latest published</small><strong>{latestBase?"v"+latestBase:"Not verified"}</strong><span>{baseUpdateAvailable?"New installation baseline":sameVersionBaseRevisionAvailable?"Repackaged baseline · new installs":"Check release catalog"}</span></div>
         <div className="ob26Metric"><small>Supabase</small><strong>{install.supabase_project_name||install.supabase_project_ref||"Not selected"}</strong><span>{supabaseConnectionReady?"Linked account · verification available":"Connection needs attention"}</span></div>
         <div className="ob26Metric"><small>Vercel</small><strong>{install.vercel_project_name||"Not selected"}</strong><span>{vercelApiReady?"API connection saved":"Connection needs attention"}</span></div>
         </div>
