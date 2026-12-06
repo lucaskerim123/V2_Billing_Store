@@ -1,5 +1,5 @@
 import {licenseDb} from "@/lib/license-api";
-import {masterRequest,finishExecutionLease,masterExecuteDeployment} from "@/lib/master-api";
+import {masterRequest,finishExecutionLease,masterExecuteDeployment,masterRecordInstallationPanelDomain} from "@/lib/master-api";
 import {vercelApi} from "@/lib/orbitfs-deployment";
 import {verifiedInstalledInventory} from "@/lib/orbitfs-customer-deployer";
 import {verifyPreservedLifecycleRecovery} from "@/lib/orbitfs-lifecycle";
@@ -101,8 +101,55 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const submission=interruptedUpdateSubmission(install,operationId,local,claim,authority);
  const combinedSubmissions=combinedInterruptedSubmissions(install,operationId,local,claim,authority);
  const lifecycle=completedLifecycleReceipt(local,claim,authority,response.lifecycleReceipt);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle))));
- return {local,claim,authority,receipt:response.receipt,lifecycle,stale,leaseStale,terminal,recoverable,replayable,submission,combinedSubmissions};
+ const domainReplay=unreportedDomainRequest(install,local,claim,authority);
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
+ return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,submission,combinedSubmissions};
+}
+const domainHost=(value:unknown)=>exact(value).trim().toLowerCase().replace(/^https:\/\//,"").replace(/\/$/,"");
+const validDomainHost=(value:string)=>value.length<=253&&/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
+function unreportedDomainRequest(install:any,local:any,claim:any,authority:any){
+ if(local.action!=="lifecycle"||claim.kind!=="lifecycle"||!authority.authorized_at||authority.reported_phase||authority.finished_at||authority.authorization?.lifecycleAction!=="domain"||authority.authorization?.releaseLicense!==false||local.detail?.lifecycleAction!=="domain"||exact(install.installation_id)!==claim.installationId||!install.vercel_project_id||!install.vercel_deployment_id||exact(local.vercel_project_id)!==exact(install.vercel_project_id)||exact(local.vercel_deployment_id)!==exact(install.vercel_deployment_id))return null;
+ const options=local.detail?.options;
+ if(!options||options.releaseLicense!==false||!["save","verify","adopt"].includes(options.domainAction))return null;
+ if(options.domainAction==="save"&&!["generated","vercel","custom"].includes(options.domainMode))return null;
+ const domain=domainHost(options.domainName);
+ if(!(options.domainAction==="save"&&options.domainMode==="generated")&&!validDomainHost(domain))return null;
+ return options;
+}
+async function verifyDomainAlias(install:any,projectId:string,deploymentId:string,domain:string){
+ const alias=await vercelApi(exact(install.auth_user_id),"/v4/aliases/"+encodeURIComponent(domain));
+ const aliasProject=exact(alias?.projectId||alias?.project?.id||alias?.deployment?.projectId);
+ if(exact(alias?.deploymentId||alias?.deployment?.id)!==deploymentId||(aliasProject&&aliasProject!==projectId))fail("PROVIDER_RECONCILIATION_REQUIRED","The effective address does not route to the exact Base deployment.");
+}
+async function replayUnreportedDomain(install:any,local:any,claim:any,authority:any,lease:ExecutionLease){
+ const options=unreportedDomainRequest(install,local,claim,authority);
+ if(!options)fail("PROVIDER_RECEIPT_REQUIRED","The exact requested domain operation is unavailable.");
+ const current=await masterRequest("/api/v1/installations/domain?"+new URLSearchParams({installation_id:claim.installationId,license_id:claim.licenseId}).toString(),{method:"GET",cache:"no-store"},"deployer");
+ const panel=current?.panel_domain,projectId=exact(install.vercel_project_id),deploymentId=exact(install.vercel_deployment_id);
+ const generated=domainHost(panel?.generated_domain),requested=domainHost(options.domainName);
+ if(current?.ok!==true||current.installation_id!==claim.installationId||current.license_id!==claim.licenseId||!validDomainHost(generated)||!generated.endsWith(".vercel.app")||exact(panel.project_id)!==projectId||exact(panel.deployment_id)!==deploymentId)fail("PROVIDER_RECEIPT_REQUIRED","The current domain authority does not identify this Base deployment.");
+ const mode=options.domainAction==="save"?options.domainMode:options.domainAction==="verify"?"custom":requested===generated?"generated":requested.endsWith(".vercel.app")?"vercel":"custom";
+ const selected=mode==="generated"?generated:requested;
+ if(!validDomainHost(selected)||(mode==="vercel"&&!selected.endsWith(".vercel.app"))||(mode==="custom"&&selected.endsWith(".vercel.app")))fail("PROVIDER_RECEIPT_REQUIRED","The requested domain mode is invalid.");
+ await verifyProductionDeployment(install,projectId,deploymentId);
+ let verified=true;
+ if(mode==="custom"){
+  const domains=await vercelApi(exact(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/domains");
+  const entry=Array.isArray(domains?.domains)?domains.domains.find((item:any)=>domainHost(item?.name)===selected&&!item?.redirect&&!item?.gitBranch&&!item?.customEnvironmentId):null;
+  const config=await vercelApi(exact(install.auth_user_id),"/v6/domains/"+encodeURIComponent(selected)+"/config");
+  if(!entry||typeof entry.verified!=="boolean"||typeof config?.misconfigured!=="boolean")fail("PROVIDER_RECONCILIATION_REQUIRED","The requested custom domain is not attached with a known routing state.");
+  verified=entry.verified===true&&entry.misconfigured!==true&&config.misconfigured===false;
+  if(options.domainAction==="adopt"&&!verified)fail("PROVIDER_RECONCILIATION_REQUIRED","An adopted custom domain must be verified.");
+ }
+ const effective=verified?selected:generated;
+ if(mode!=="custom"||!verified)await verifyDomainAlias(install,projectId,deploymentId,effective);
+ // No provider mutation: replay the exact requested selection and observed routing.
+ // License Manager compares the original stale heartbeat inside its transaction.
+ lease.lifecycleAction="domain";
+ const recorded=await withExecutionLease(lease,()=>masterRecordInstallationPanelDomain({installation_id:claim.installationId,license_id:claim.licenseId,expectedHeartbeatAt:new Date(authority.heartbeat_at).toISOString(),panel_domain:{mode,domain_name:mode==="generated"?null:selected,verified,effective_url:"https://"+effective}}));
+ const receipt={operationId:local.id,installationId:claim.installationId,licenseId:claim.licenseId,action:"domain",panelDomain:recorded?.panel_domain};
+ if(recorded?.ok!==true||recorded.operationId!==local.id||!receipt.panelDomain)fail("PROVIDER_RECEIPT_REQUIRED","License Manager did not confirm the recovered domain receipt.");
+ await verifyCompletedLifecycle(install,local,claim,receipt);
 }
 function completedLifecycleReceipt(local:any,claim:any,authority:any,receipt:any){
  if(local.action!=="lifecycle"||claim.kind!=="lifecycle"||!authority.authorized_at||authority.reported_phase!=="completed"||authority.authorization?.releaseLicense!==false||!receipt)return null;
@@ -262,6 +309,10 @@ export async function reconcileOperation(install:any,operationId:string){
    // are stale, and finish still verifies ownership transactionally.
    await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"},new Date(authority.heartbeat_at).toISOString());
    outcome="failed";
+  }else if(state.domainReplay){
+   await replayUnreportedDomain(install,local,claim,authority,lease);
+   await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"lifecycle_verified"});
+   outcome="completed";
   }else if(state.lifecycle){
    await verifyCompletedLifecycle(install,local,claim,state.lifecycle);
    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"lifecycle_verified"},new Date(authority.heartbeat_at).toISOString());
