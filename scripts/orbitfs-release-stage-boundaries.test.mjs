@@ -379,3 +379,43 @@ test("submission checkpoints precede provider calls and require completed migrat
  assert.ok(update.indexOf("updateDatabaseCompleted:true")>update.indexOf("await applyCustomerDatabaseMigrations"));
  assert.ok(update.indexOf("updateDatabaseCompleted:true")<update.indexOf("await applyBaseUpdatePatch"));
 });
+
+
+test("Base patch ancestry is checked before the customer database mutation boundary",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const preflight=source.slice(source.indexOf("async function prepareBaseUpdatePatch"),source.indexOf("async function applyBaseUpdatePatch"));
+ assert.match(preflight,/head=assertBasePatchSuccessor/);
+ assert.match(preflight,/assertBasePatchSuccessor\(head,patch\?\.baseSource/);
+ assert.match(preflight,/install\.release_sha256/);
+ const prepared=source.indexOf("const preparedBase=appliesBase?await prepareBaseUpdatePatch");
+ assert.ok(prepared>0&&prepared<source.indexOf("await markUpdateMutation()",prepared));
+ assert.ok(prepared<source.indexOf("await applyUpdateBaseDatabaseMigrations",prepared));
+ assert.match(source,/UPDATE_AUTHORITY_CHECKSUM_MISMATCH/);
+ assert.match(source,/UPDATE_AUTHORITY_VERSION_MISMATCH/);
+ assert.match(source,/installedInventorySnapshot/);
+});
+test("completed receipt recovery verifies both authorized project groups",async()=>{
+ const pin=x=>{
+  x.authority.authorization.providerTargetReceiptVersion=1;
+  x.authority.authorization.installedInventorySnapshot={baseProjectId:"prj_base",baseDeploymentId:"dpl_old_base",engineProjectId:"prj_engine",engineDeploymentId:"dpl_old_engine"};
+  x.receipt.provider_targets={base:{projectId:"prj_base",deploymentId:"dpl_base"},engine:{projectId:"prj_engine",deploymentId:"dpl_engine"}};
+ };
+ const f=recoveryFixture({change:pin});
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(f.finished.length,1);
+ for(const change of [
+  x=>{delete x.receipt.provider_targets.engine;},
+  x=>{x.receipt.provider_targets.engine.projectId="other";},
+  x=>{x.receipt.provider_targets.engine.deploymentId="other";},
+  x=>{x.authority.authorization.installedInventorySnapshot.engineDeploymentId="dpl_engine";}
+ ]){
+  const invalid=recoveryFixture({change:x=>{pin(x);change(x);}});
+  await assert.rejects(invalid.run(),e=>e.code==="PROVIDER_RECEIPT_REQUIRED");
+  assert.equal(invalid.finished.length,0);
+ }
+ const replay=recoveryFixture({replay:true,change:pin});
+ await replay.run();
+ assert.equal(replay.reports[0].providerTargets.base.deploymentId,"dpl_base");
+ assert.equal(replay.reports[0].providerTargets.engine.deploymentId,"dpl_engine");
+});
