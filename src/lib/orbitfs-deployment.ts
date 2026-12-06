@@ -1033,7 +1033,9 @@ export async function ensureSelectedBaseVercelAliasOnDeployment(install:any,depl
  try{current=await vercelApi(String(install.auth_user_id),`/v4/aliases/${encodeURIComponent(domain)}`,{method:"GET"});}catch(error:any){if(Number(error?.status||0)!==404)throw error}
  const currentDeploymentId=String(current?.deploymentId||current?.deployment?.id||"").trim();
  const currentProjectId=String(current?.projectId||current?.project?.id||current?.deployment?.projectId||"").trim();
+ if(currentProjectId&&currentProjectId!==projectId)throw Object.assign(new Error("The selected Vercel address belongs to another project."),{status:409,code:"BASE_VERCEL_ALIAS_UNAVAILABLE"});
  if(currentDeploymentId===deploymentId&&(!currentProjectId||currentProjectId===projectId))return domain;
+ if(currentDeploymentId&&!currentProjectId)throw Object.assign(new Error("The existing Vercel address has no verified project identity."),{status:409,code:"BASE_VERCEL_ALIAS_UNVERIFIED"});
  try{
   await vercelApi(String(install.auth_user_id),`/v2/deployments/${encodeURIComponent(deploymentId)}/aliases`,{method:"POST",body:JSON.stringify({alias:domain,redirect:null})});
  }catch(error:any){
@@ -1053,13 +1055,16 @@ export async function resolveProductionUrl(install:any,deployment?:any):Promise<
  const aliases=Array.isArray(deployment?.alias)?deployment.alias.map(normalize).filter(Boolean):[];
  const result=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/domains`,{method:"GET"});
  const domains=Array.isArray(result?.domains)?result.domains:[];
- const candidates=domains.filter((d:any)=>d?.verified!==false&&d?.misconfigured!==true&&normalize(d?.name)&&normalize(d?.name)!==deploymentHost);
+ const candidates=domains.filter((d:any)=>d?.verified===true&&d?.misconfigured!==true&&!d?.redirect&&!d?.gitBranch&&!d?.customEnvironmentId&&normalize(d?.name)&&normalize(d?.name)!==deploymentHost);
  const preference=await authoritativeBaseDomainPreference(install);
  const preferred=normalize(preference.domainName);
  if(preference.mode==="generated"&&projectDomain!==".vercel.app")return `https://${projectDomain}`;
  if(preference.mode==="custom"&&preferred){
   const selected=candidates.find((d:any)=>normalize(d?.name)===preferred);
-  if(selected)return `https://${preferred}`;
+  if(preference.verified&&selected){
+   const config=await vercelApi(String(install.auth_user_id),`/v6/domains/${encodeURIComponent(preferred)}/config`,{method:"GET"}).catch(()=>null);
+   if(config&&config.misconfigured===false)return `https://${preferred}`;
+  }
   return projectDomain!==".vercel.app"?`https://${projectDomain}`:null;
  }
  if(preference.mode==="vercel"&&preferred&&preferred.endsWith(".vercel.app")){
@@ -1071,7 +1076,7 @@ export async function resolveProductionUrl(install:any,deployment?:any):Promise<
   });
   const aliasDeployment=String(alias?.deploymentId||alias?.deployment?.id||"").trim();
   const aliasProject=String(alias?.projectId||alias?.project?.id||alias?.deployment?.projectId||"").trim();
-  if(aliasDeployment===String(install.vercel_deployment_id||"")&&(!aliasProject||aliasProject===String(install.vercel_project_id||"")))return `https://${preferred}`;
+  if(preference.verified&&aliasDeployment===String(deployment?.id||deployment?.uid||install.vercel_deployment_id||"")&&(!aliasProject||aliasProject===String(install.vercel_project_id||"")))return `https://${preferred}`;
   return projectDomain!==".vercel.app"?`https://${projectDomain}`:null;
  }
  const custom=candidates.find((d:any)=>!d.redirect&&!normalize(d.name).endsWith(".vercel.app"))
@@ -1091,6 +1096,7 @@ export async function syncDeployment(install:any){
   if(!install.vercel_deployment_id)return install;
   const result=await vercelApi(install.auth_user_id,`/v13/deployments/${encodeURIComponent(String(install.vercel_deployment_id))}`,{method:"GET"});
   const state=String(result?.readyState||result?.state||"").toUpperCase();
+  if(String(result?.id||result?.uid||"")!==String(install.vercel_deployment_id)||String(result?.projectId||"")!==String(install.vercel_project_id||""))throw Object.assign(new Error("Registered Base provider identity could not be verified."),{status:409,code:"BASE_INVENTORY_UNVERIFIED"});
   if(["ERROR","CANCELED","CANCELLED"].includes(state)){
     const msg=String(result?.error?.message||result?.errorMessage||result?.error?.code||result?.error||`Vercel deployment ${state.toLowerCase()}`);
     await licenseDb().from("orbitfs_installations").update({state:"failed",health_status:"failed",last_error:msg,last_health_at:new Date().toISOString()}).eq("id",install.id);
@@ -1098,12 +1104,15 @@ export async function syncDeployment(install:any){
     return {...install,state:"failed",health_status:"failed",last_error:msg};
   }
   if(state!=="READY")return install;
+  const project=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}`);
+  if(String(project?.id||"")!==String(install.vercel_project_id)||String(project?.targets?.production?.id||project?.targets?.production?.uid||"")!==String(install.vercel_deployment_id))throw Object.assign(new Error("Registered Base is not the current production deployment; reconcile the operation first."),{status:409,code:"BASE_PRODUCTION_CHANGED"});
 
   const history=await licenseDb().from("orbitfs_installation_releases")
     .select("id,status,deployment_url,ready_at")
     .eq("installation_id",install.id)
     .eq("vercel_deployment_id",String(install.vercel_deployment_id))
     .eq("status","ready")
+    .order("created_at",{ascending:false}).limit(1)
     .maybeSingle();
   if(history.error)throw history.error;
   if(!history.data)return install;
@@ -1114,7 +1123,7 @@ export async function syncDeployment(install:any){
   const healthy=url?await checkPublicPanelHealth(url,settings.health_path||"/api/health"):false;
   const nextHealth=healthy?"healthy":"degraded";
   const patch={state:"ready",health_status:nextHealth,last_health_at:new Date().toISOString(),production_url:url,deployment_url:resultUrl||install.deployment_url||history.data.deployment_url||null,last_error:healthy?null:!url?"Production domain is not assigned":"Production Panel public health check failed; inspect Vercel protection and runtime"};
-  const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();
+  const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).eq("auth_user_id",install.auth_user_id).eq("vercel_project_id",install.vercel_project_id).eq("vercel_deployment_id",install.vercel_deployment_id).select().single();
   if(error)throw error;
   const previousUrl=String(install.production_url||"").replace(/\/$/,"");
   const nextUrl=String(url||"").replace(/\/$/,"");
