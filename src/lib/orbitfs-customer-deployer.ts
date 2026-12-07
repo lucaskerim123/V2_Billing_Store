@@ -1,3 +1,4 @@
+import {providerBuildObservation} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
@@ -685,11 +686,18 @@ async function deploymentDiagnostics(userId:string,id:string){
     return lines.slice(0,12);
   }catch{return [] as string[]}
 }
-async function waitForReady(userId:string,id:string):Promise<any>{
-  const deadline=Date.now()+Math.max(120000,Number(process.env.ORBITFS_CUSTOMER_DEPLOY_TIMEOUT_MS||600000));let last:any=null;
+async function waitForReady(install:any,id:string,projectId:string,componentGroup:"base"|"engine"="base"):Promise<any>{
+  const userId=String(install.auth_user_id);
+  const deadline=Date.now()+Math.max(120000,Number(process.env.ORBITFS_CUSTOMER_DEPLOY_TIMEOUT_MS||600000));let last:any=null,lastObserved="";
   while(Date.now()<deadline){
     last=await vercelApi(userId,`/v13/deployments/${encodeURIComponent(id)}`,{method:"GET"});
+    if(String(last?.id||last?.uid||"")!==id||String(last?.projectId||"")!==projectId)fail("Provider build identity does not match the recorded deployment and project",409,"PROVIDER_RECONCILIATION_REQUIRED");
+    const observation=providerBuildObservation(last,{projectId,deploymentId:id});
     const state=String(last?.readyState||last?.state||"").toUpperCase();
+    if(observation&&observation.providerState!==lastObserved){
+      await event(install,"provider.build.observed",state==="READY"?"ok":["ERROR","CANCELED","CANCELLED"].includes(state)?"error":"info","Provider build status observed",{...observation,componentGroup});
+      lastObserved=observation.providerState;
+    }
     if(state==="READY")return last;
     if(["ERROR","CANCELED","CANCELLED"].includes(state)){
       const diagnostics=await deploymentDiagnostics(userId,id);
@@ -698,7 +706,7 @@ async function waitForReady(userId:string,id:string):Promise<any>{
       const error=Object.assign(new Error(`Vercel deployment failed (${state})${detail?`: ${detail}`:""}`),{status:502,code:String(last?.errorCode||last?.error?.code||"VERCEL_DEPLOYMENT_FAILED"),deploymentId:id,diagnostics});
       throw error;
     }
-    await new Promise(r=>setTimeout(r,60000));
+    await new Promise(r=>setTimeout(r,15000));
   }
   return last;
 }
@@ -824,7 +832,7 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   if(!created?.id&&!created?.uid)fail("Vercel did not confirm the Base candidate; reconcile before retrying",503,"BASE_PATCH_RECONCILIATION_REQUIRED");
   const deploymentId=String(created.id||created.uid);
   await progress!("deploying",{basePatchPhase:"building",basePatchDeploymentId:deploymentId});
-  await waitForReady(String(install.auth_user_id),deploymentId);
+  await waitForReady(install,deploymentId,projectId,"base");
   const ready=await verifyBasePatchDeployment(install,projectId,deploymentId);
   if(String(ready.target||"")!=="production"||String(ready.meta?.orbitfsOperationId||"")!==lease!.operationId||String(ready.meta?.orbitfsInstallationId||"")!==String(install.installation_id)||String(ready.meta?.orbitfsReleaseId||"")!==String(release.id)||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Base candidate did not match the authorized operation or pass build validation",409,"BASE_PATCH_STAGING_UNVERIFIED");
   if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed during staging",409,"BASE_PATCH_PRODUCTION_CHANGED");
@@ -1247,7 +1255,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   const staged={...checkpoint,submission:engineSubmission,candidateDeploymentId:deploymentId,phase:"building"};
   await writeEngineCheckpoint(install,lease.operationId,staged);
   await progress!("deploying",{enginePhase:"building",engineProjectId:projectId,engineDeploymentId:deploymentId,enginePreviousDeploymentId:previousDeploymentId,engineCheckpointId:lease.operationId});
-  await waitForReady(String(install.auth_user_id),deploymentId);
+  await waitForReady(install,deploymentId,projectId,"engine");
   const ready=await verifyEngineDeployment(install,deploymentId,projectId);
   if(String(ready.target||"")!=="production"||String(ready.meta?.orbitfsOperationId||"")!==lease.operationId||String(ready.meta?.orbitfsInstallationId||"")!==String(install.installation_id)||String(ready.meta?.orbitfsReleaseId||"")!==String(release.id)||ready?.checksConclusion==="failed"||ready?.checks?.["deployment-alias"]?.state==="failed")fail("Engine candidate did not match the exact operation or pass production build validation",409,"ENGINE_STAGING_UNVERIFIED");
   if((await productionEngineDeployment(install,projectId)).id!==previousDeploymentId)fail("The Engine candidate changed production before explicit promotion",409,"ENGINE_STAGING_UNVERIFIED");
@@ -1463,7 +1471,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
     await licenseDb().from("orbitfs_installations").update({vercel_deployment_id:createdDeploymentId,state:"updating",last_error:null,updated_at:new Date().toISOString()}).eq("id",install.id);
     await progress?.("verifying",{projectId,deploymentId:createdDeploymentId});
 
-    const ready=await waitForReady(String(install.auth_user_id),createdDeploymentId);
+    const ready=await waitForReady(install,createdDeploymentId,projectId,"base");
     if(String(ready?.readyState||ready?.state||"").toUpperCase()!=="READY")fail("Base update deployment did not become ready within the deployment window",504,"VERCEL_DEPLOY_FAILED",true);
     const deploymentUrl=ready?.url?`https://${String(ready.url).replace(/^https?:\/\//,"")}`:String(install.deployment_url||"");
     if(!deploymentUrl)fail("Vercel Base update did not return a deployment URL",502,"VERCEL_DEPLOY_FAILED",true);
@@ -1541,7 +1549,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
       const restored=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify(recoveryBody)});
       if(!restored?.id&&!restored?.uid)fail("Vercel did not return a Base recovery deployment id",502);
       restoredDeploymentId=String(restored.id||restored.uid);
-      const restoredReady=await waitForReady(String(install.auth_user_id),restoredDeploymentId);
+      const restoredReady=await waitForReady(install,restoredDeploymentId,projectId,"base");
       if(String(restoredReady?.readyState||restoredReady?.state||"").toUpperCase()!=="READY")fail("Base recovery deployment did not become ready",502);
       restoredDeploymentUrl=restoredReady?.url?`https://${String(restoredReady.url).replace(/^https?:\/\//,"")}`:restoredDeploymentUrl;
       await configureVercel(install,currentVersion,restoredDeploymentUrl||undefined,requestedChannel,currentReleaseId,previousPackage.artifactSha256,String(previousPackage.pkg.sourceCommit||expectedSource(currentRelease)));
@@ -2047,7 +2055,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   await licenseDb().from("orbitfs_installations").update({vercel_deployment_id:deploymentId,state:"deploying",last_error:null,updated_at:new Date().toISOString()}).eq("id",install.id);
   await event(install,"deployment.created","info",`Vercel deployment ${deploymentId} created`,{action,releaseId:release.id,deploymentId,projectId:install.vercel_project_id});
   await progress?.("verifying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,deploymentId});
-  const ready=await waitForReady(install.auth_user_id,deploymentId),state=String(ready?.readyState||ready?.state||"");if(state!=="READY")fail("Vercel deployment did not become ready within the deployment window",504);
+  const ready=await waitForReady(install,deploymentId,String(install.vercel_project_id),"base"),state=String(ready?.readyState||ready?.state||"");if(state!=="READY")fail("Vercel deployment did not become ready within the deployment window",504);
   const previousVersion=install.release_version||null,deploymentUrl=ready?.url?`https://${String(ready.url).replace(/^https?:\/\//,"")}`:install.deployment_url;
   const selectedBaseAlias=await ensureSelectedBaseVercelAliasOnDeployment(install,deploymentId);
   const productionUrl=selectedBaseAlias?`https://${selectedBaseAlias}`:await resolveProductionUrl(install,ready);
