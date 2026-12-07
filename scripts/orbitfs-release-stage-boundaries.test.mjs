@@ -973,3 +973,38 @@ test("released registry controls are separate from current installations and rem
  assert.match(ui,/item\.operation_active===false/);
  assert.doesNotMatch(route,/\.delete\(\)|\/v9\/projects|supabaseApi\(/);
 });
+
+
+test("database initialization exposes explicit preserve or fresh reset choices with exact target confirmation",async()=>{
+ const {databaseInitializationChoice,planExistingBaseDatabase}=await import("../src/lib/base-install-contract.mjs");
+ assert.equal(databaseInitializationChoice({}, "project-ref"),"initialize");
+ assert.equal(databaseInitializationChoice({databaseMode:"update"},"project-ref"),"update");
+ assert.throws(()=>databaseInitializationChoice({databaseMode:"fresh"},"project-ref"),e=>e.code==="DATABASE_RESET_CONFIRMATION_REQUIRED");
+ assert.throws(()=>databaseInitializationChoice({databaseMode:"fresh",confirmDataLoss:true,confirmProjectRef:"wrong"},"project-ref"),e=>e.code==="DATABASE_RESET_CONFIRMATION_REQUIRED");
+ assert.equal(databaseInitializationChoice({databaseMode:"fresh",confirmDataLoss:true,confirmProjectRef:"project-ref"},"project-ref"),"fresh");
+ const old=[{id:"20260101000000",file:"a.sql",sha256:"a".repeat(64)}];
+ const next=[...old,{id:"20260102000000",file:"b.sql",sha256:"b".repeat(64)}];
+ assert.deepEqual(planExistingBaseDatabase(old,next,[]),[next[1]]);
+ assert.deepEqual(planExistingBaseDatabase(old,next,[{migration_id:next[1].id,source_file:next[1].file,sha256:next[1].sha256}]),[]);
+ assert.throws(()=>planExistingBaseDatabase(old,[{...old[0],sha256:"c".repeat(64)}],[]),e=>e.code==="BASE_MIGRATION_HISTORY_DIVERGED");
+ assert.throws(()=>planExistingBaseDatabase(old,next,[{migration_id:next[1].id,source_file:next[1].file,sha256:"c".repeat(64)}]),e=>e.code==="BASE_MIGRATION_HISTORY_DIVERGED");
+ assert.throws(()=>planExistingBaseDatabase(next,old,[]),e=>e.code==="BASE_MIGRATION_HISTORY_DIVERGED");
+});
+test("fresh database reset is scoped, transactional and explicitly fenced from provider mutation",()=>{
+ const deployment=read("src/lib/orbitfs-deployment.ts");
+ const reset=read("src/lib/base-install-contract.mjs");
+ const route=read("src/app/api/orbitfs/installations/[id]/initialize/route.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ const portal=read("src/app/portal/orbitfs/base/BaseManagementClient.tsx");
+ assert.match(reset,/RESTRICT/);
+ assert.doesNotMatch(reset,/drop schema|drop database|cascade/i);
+ assert.match(deployment,/databaseMode==="fresh"/);
+ assert.match(deployment,/databaseMode==="update"/);
+ assert.match(deployment,/await markUpdateMutation\(\)/);
+ assert.match(deployment,/DATABASE_PROJECT_IN_USE/);
+ assert.match(deployment,/DATABASE_SERVICE_PROJECT_FORBIDDEN/);
+ assert.match(route,/databaseInitializationChoice/);
+ assert.match(ledger,/databaseMode:input\.databaseMode/);
+ assert.match(portal,/confirmDataLoss:true/);
+ assert.match(portal,/Update existing database/);
+});
