@@ -707,6 +707,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
   // Real operation state only: never infer a fake completion percentage.
   const progressOperation=activeOperation||latestOperation;
   const progressPending=Boolean(activeOperation||deploymentRequestActive||working);
+  const progressFailed=progressOperation?.state==="failed";
   const liveProgress=install?.id&&progressOperation?.id&&progressOperation.installation_id===install.id
     ?<OrbitfsOperationProgress key={progressOperation.id} installationId={String(install.id)} operationId={String(progressOperation.id)}/>
     :<section className="orbitLiveConsole" aria-label="Deployment request status"><p className="eyebrow">LIVE OPERATIONS</p><p role="status">Waiting for the server to record an operation. No deployment progress has been confirmed yet.</p></section>;
@@ -803,7 +804,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       <div className="orbitBaseRecoveryActions"><Link className="buttonlink" href="/portal/orbitfs/license">Rotate licence key →</Link><button className="secondary" disabled={busy!==""} onClick={()=>void deploy("deploy")}>{busy==="deploy"?"Checking rotation…":"I rotated the key · Continue reinstall"}</button><span className="muted">{baseReinstallDeploymentFailed?(pendingBaseForceReinstall.lastError||"Retry the Base deployment."):"Billing checks rotation state with License Manager. The raw key is entered only inside the deployed Base."}</span></div>
     </section>}
     {panelReady&&install&&progressPending&&<details className="ob26Monitor" open={Boolean(activeOperation)}>
-      <summary><b>{progressFailed?"Last Base operation failed":progressPending?"Base operation in progress":"Last Base operation"}</b><small>{progressFailed?String(progressOperation?.error_code||progressOperation?.error_detail||"Review the failed operation."):progressPending?"Live progress · automatically refreshed":"Expand for recorded activity"}</small><span className={"state "+(progressFailed?"waiting":progressPending?"current":"ready")}>{progressFailed?"FAILED":progressPending?"LIVE":"READY"}</span></summary>
+      <summary><b>{progressFailed?"Last Base operation failed":progressPending?"Base operation in progress":"Last Base operation"}</b><small>{progressFailed?"Review the recorded incident and recovery guidance.":progressPending?"Live progress · automatically refreshed":"Expand for recorded activity"}</small><span className={"state "+(progressFailed?"waiting":progressPending?"current":"ready")}>{progressFailed?"FAILED":progressPending?"LIVE":"READY"}</span></summary>
       {liveProgress}
     </details>}
 
