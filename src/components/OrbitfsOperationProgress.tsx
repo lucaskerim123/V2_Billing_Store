@@ -14,23 +14,26 @@ export default function OrbitfsOperationProgress({installationId,operationId}:{i
  const [refresh,setRefresh]=useState(0);
  useEffect(()=>{
   let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
-  const controller=new AbortController();
+  let inFlight:AbortController|undefined;
   async function read(){
    let finished=false;
+   const controller=new AbortController();
+   inFlight=controller;
+   const timeout=setTimeout(()=>controller.abort(),12000);
    try{
     const {data:{session}}=await sb.auth.getSession();
     if(disposed)return;
-    if(!session?.access_token){setIssue("Sign in again to view the operation.");return;}
+    if(!session?.access_token){setIssue("Sign in again to view the operation.");finished=true;return;}
     const response=await fetch("/api/orbitfs/installations/"+encodeURIComponent(installationId)+"/operations/"+encodeURIComponent(operationId)+"/progress",{headers:{Authorization:"Bearer "+session.access_token},signal:controller.signal,cache:"no-store"});
     if(!response.ok)throw new Error("Progress feed unavailable. Last verified results are retained.");
     const result:Progress=await response.json();
     if(result.operationId!==operationId||result.version!==1||!Array.isArray(result.events))throw new Error("Progress response identity could not be verified.");
     if(!disposed){setFeed(result);setIssue("");finished=terminal(result.state);}
    }catch{if(!disposed)setIssue("Progress feed unavailable. Last verified results are retained.");}
-   finally{if(!disposed&&!finished)timer=setTimeout(()=>void read(),3000);}
+   finally{clearTimeout(timeout);if(inFlight===controller)inFlight=undefined;if(!disposed&&!finished)timer=setTimeout(()=>void read(),3000);}
   }
   void read();
-  return()=>{disposed=true;controller.abort();if(timer)clearTimeout(timer);};
+  return()=>{disposed=true;inFlight?.abort();if(timer)clearTimeout(timer);};
  },[installationId,operationId,sb,refresh]);
  const state=feed?.state;
  const incident=feed?.incident;
