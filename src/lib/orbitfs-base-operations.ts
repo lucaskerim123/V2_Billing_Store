@@ -2,6 +2,7 @@ import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-co
 import {claimExecutionLease,heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
 import {vercelApi,initializeSupabaseDatabase} from "@/lib/orbitfs-deployment";
 import {createHash} from "node:crypto";
+import {createDeploymentIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 import {licenseDb} from "@/lib/license-api";
 import {runCustomerDeployer,rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
 import type {DatabaseInitializationMode} from "@/lib/base-install-contract.mjs";
@@ -201,15 +202,16 @@ export async function runBaseLifecycleOperation(input:{
     }else if(lease.acquired&&rejectedProjectCreate){
       try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"project_create_rejected"});settled=true;}catch{}
     }
+    const incident=createDeploymentIncident({operationId:String(operation.id),action,state:operation.state,error,reconciliationRequired:!settled});
     try{
       await patchOperation(String(operation.id),{
         ...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),
         error_code:settled?code:"OPERATION_RECONCILIATION_REQUIRED",
         error_detail:detail,
-        result:{recovery:error?.updateRecovery||error?.recovery||null,authorityOperationId:lease.operationId,providerReconciliationRequired:!settled}
+        result:{...(operation.result||{}),incident,recovery:error?.updateRecovery||error?.recovery||null,authorityOperationId:lease.operationId,providerReconciliationRequired:!settled}
       });
     }catch{}
-    throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code:settled?code:"OPERATION_RECONCILIATION_REQUIRED"});
+    throw Object.assign(error instanceof Error?error:new Error(detail),{operationId:String(operation.id),code:settled?code:"OPERATION_RECONCILIATION_REQUIRED",incident});
   }finally{clearInterval(heartbeat);}
 }
 
@@ -269,7 +271,8 @@ export async function runTrackedLifecycleMutation<T extends {installation:any}>(
   if(lease.acquired&&!lease.authorized&&!lease.authorizationAttempted){
    try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
   }
-  await patchOperation(String(operation.id),{...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),error_code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED",error_detail:String(error?.message||"Lifecycle failed"),result:{jobId,providerReconciliationRequired:!settled}}).catch(()=>{});
-  throw Object.assign(error instanceof Error?error:new Error("Lifecycle failed"),{operationId:String(operation.id),code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED"});
+  const incident=createDeploymentIncident({operationId:String(operation.id),action:"lifecycle",state:operation.state,error,reconciliationRequired:!settled});
+  await patchOperation(String(operation.id),{...(settled?{state:"failed",completed_at:new Date().toISOString()}:{}),error_code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED",error_detail:String(error?.message||"Lifecycle failed"),result:{...(operation.result||{}),incident,jobId,providerReconciliationRequired:!settled}}).catch(()=>{});
+  throw Object.assign(error instanceof Error?error:new Error("Lifecycle failed"),{operationId:String(operation.id),code:settled?String(error?.code||"LIFECYCLE_FAILED"):"OPERATION_RECONCILIATION_REQUIRED",incident});
  }finally{clearInterval(timer);}
 }
