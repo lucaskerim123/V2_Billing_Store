@@ -1100,3 +1100,33 @@ test("Base Deployer tracks the exact operation through the read-only timeline in
  assert.match(panel,/navigator\.clipboard\.writeText\(JSON\.stringify\(feed,null,2\)\)/);
  assert.doesNotMatch(panel,/percentComplete|Math\.random|role="progressbar"/);
 });
+
+
+test("provider observations require exact deployment and project identity and expose only recognized build states",async()=>{
+ const {providerBuildObservation}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const target={projectId:"prj_customer",deploymentId:"dpl_candidate"};
+ const provider={id:target.deploymentId,projectId:target.projectId,readyState:"BUILDING",meta:{token:"private"}};
+ assert.deepEqual(providerBuildObservation(provider,target),{projectId:"prj_customer",deploymentId:"dpl_candidate",providerState:"BUILDING"});
+ assert.equal(providerBuildObservation({...provider,id:"dpl_other"},target),null);
+ assert.equal(providerBuildObservation({...provider,projectId:"prj_other"},target),null);
+ assert.equal(providerBuildObservation({...provider,readyState:"unknown"},target),null);
+ assert.equal(providerBuildObservation({...provider,readyState:"CANCELLED"},target).providerState,"CANCELED");
+ assert.doesNotMatch(JSON.stringify(providerBuildObservation(provider,target)),/private|meta/);
+});
+test("recorded build observations retain separate deployment identities and never imply production promotion",async()=>{
+ const {deploymentProgress}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const row={id:"op-1",action:"update",state:"verifying",created_at:"2026-12-07T00:00:00Z",heartbeat_at:"2026-12-07T00:00:15Z",result:{}};
+ const events=[
+  {id:"e1",event_type:"provider.build.observed",status:"info",created_at:"2026-12-07T00:00:02Z",detail:{operationId:row.id,projectId:"prj_base",deploymentId:"dpl_base",providerState:"BUILDING",componentGroup:"base",secret:"private"}},
+  {id:"e2",event_type:"provider.build.observed",status:"ok",created_at:"2026-12-07T00:00:03Z",detail:{operationId:row.id,projectId:"prj_base",deploymentId:"dpl_base",providerState:"READY",componentGroup:"base"}},
+  {id:"e3",event_type:"provider.build.observed",status:"info",created_at:"2026-12-07T00:00:04Z",detail:{operationId:row.id,projectId:"prj_engine",deploymentId:"dpl_engine",providerState:"QUEUED",componentGroup:"engine"}},
+  {id:"e4",event_type:"provider.build.observed",status:"info",created_at:"2026-12-07T00:00:05Z",detail:{operationId:row.id,projectId:"prj_engine",deploymentId:"dpl_engine",providerState:"MADE_UP",componentGroup:"engine"}}
+ ];
+ const feed=deploymentProgress(row,events,"2026-12-07T00:00:20Z");
+ assert.equal(feed.events.length,3);
+ assert.equal(feed.providerBuilds.length,2);
+ assert.equal(feed.providerBuilds.find(x=>x.componentGroup==="base").providerState,"READY");
+ assert.equal(feed.providerBuilds.find(x=>x.componentGroup==="engine").providerState,"QUEUED");
+ assert.equal(feed.state,"verifying");
+ assert.doesNotMatch(JSON.stringify(feed),/private|percentComplete/);
+});
