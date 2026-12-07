@@ -1,3 +1,4 @@
+import "./orbitfs-build-console.test.mjs";
 import "./orbitfs-engine-snapshot.test.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
