@@ -62,7 +62,17 @@ function persistedIncident(row){
  if(!row.error_code)return null;
  return createDeploymentIncident({operationId:row.id,action:row.action,state:row.state,error:{code:row.error_code,message:row.error_detail},reconciliationRequired:row.state!=="failed"&&row.state!=="completed"&&row.error_code==="OPERATION_RECONCILIATION_REQUIRED",occurredAt:row.completed_at||row.updated_at});
 }
+const providerStates=new Set(["QUEUED","INITIALIZING","BUILDING","READY","ERROR","CANCELED"]);
+export function providerBuildObservation(provider,target){
+ const projectId=safeId(target?.projectId),deploymentId=safeId(target?.deploymentId);
+ if(!projectId||!deploymentId||String(provider?.id||provider?.uid||"")!==deploymentId||String(provider?.projectId||"")!==projectId)return null;
+ const raw=String(provider?.readyState||provider?.state||"").toUpperCase();
+ const providerState=raw==="CANCELLED"?"CANCELED":raw;
+ return providerStates.has(providerState)?{projectId,deploymentId,providerState}:null;
+}
+const providerLabels={QUEUED:"Provider build queued",INITIALIZING:"Provider initializing build",BUILDING:"Provider building application",READY:"Provider build ready — routing and runtime verification separate",ERROR:"Provider build failed",CANCELED:"Provider build canceled"};
 const eventLabels=Object.freeze({
+ "provider.build.observed":"Provider build status observed",
  "database.initializing":"Initializing approved database schema",
  "database.fresh_reset":"Confirmed fresh database initialization",
  "database.existing_updated":"Existing database migrations applied",
@@ -100,9 +110,16 @@ const eventLabels=Object.freeze({
  "update.rollback.completed":"Update rollback completed"
 });
 export function deploymentProgress(row,events,observedAt=new Date().toISOString()){
- const related=(Array.isArray(events)?events:[]).filter(event=>event?.detail?.operationId===row.id&&safeDate(event.created_at)&&Object.hasOwn(eventLabels,event.event_type)).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)||String(a.id).localeCompare(String(b.id))).map(event=>({
-  id:safeId(event.id),type:event.event_type,label:eventLabels[event.event_type],status:["info","ok","warning","error"].includes(event.status)?event.status:"info",createdAt:event.created_at,
-  fileCount:safeCount(event.detail.fileCount),migrationCount:safeCount(event.detail.databaseMigrationCount)
- }));
- return {version:1,operationId:safeId(row.id),action:actions.has(row.action)?row.action:null,state:phases.has(row.state)?row.state:null,startedAt:safeDate(row.created_at),completedAt:safeDate(row.completed_at),heartbeatAt:safeDate(row.heartbeat_at),lastActivityAt:related.at(-1)?.createdAt||null,observedAt:safeDate(observedAt),projectId:safeId(row.vercel_project_id),deploymentId:safeId(row.vercel_deployment_id),incident:persistedIncident(row),events:related};
+ const related=(Array.isArray(events)?events:[]).filter(event=>event?.detail?.operationId===row.id&&safeDate(event.created_at)&&Object.hasOwn(eventLabels,event.event_type)).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)||String(a.id).localeCompare(String(b.id))).flatMap(event=>{
+  const detail=event.detail;
+  const build=event.event_type==="provider.build.observed"?providerBuildObservation({id:detail.deploymentId,projectId:detail.projectId,readyState:detail.providerState},detail):null;
+  const componentGroup=["base","engine"].includes(detail.componentGroup)?detail.componentGroup:null;
+  if(event.event_type==="provider.build.observed"&&(!build||!componentGroup))return [];
+  return [{id:safeId(event.id),type:event.event_type,label:build?providerLabels[build.providerState]:eventLabels[event.event_type],status:build?(build.providerState==="READY"?"ok":["ERROR","CANCELED"].includes(build.providerState)?"error":"info"):["info","ok","warning","error"].includes(event.status)?event.status:"info",createdAt:event.created_at,
+  fileCount:safeCount(detail.fileCount),migrationCount:safeCount(detail.databaseMigrationCount),...(build?{...build,componentGroup}:{})}];
+ });
+ const builds=new Map();
+ for(const event of related)if(event.type==="provider.build.observed")builds.set(event.projectId+":"+event.deploymentId,{projectId:event.projectId,deploymentId:event.deploymentId,providerState:event.providerState,componentGroup:event.componentGroup,observedAt:event.createdAt});
+ const providerBuilds=[...builds.values()];
+ return {version:1,operationId:safeId(row.id),action:actions.has(row.action)?row.action:null,state:phases.has(row.state)?row.state:null,startedAt:safeDate(row.created_at),completedAt:safeDate(row.completed_at),heartbeatAt:safeDate(row.heartbeat_at),lastActivityAt:related.at(-1)?.createdAt||null,observedAt:safeDate(observedAt),projectId:safeId(row.vercel_project_id),deploymentId:safeId(row.vercel_deployment_id),incident:persistedIncident(row),providerBuilds,events:related};
 }
