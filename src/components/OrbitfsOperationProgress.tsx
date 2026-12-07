@@ -1,0 +1,46 @@
+"use client";
+import {useEffect,useMemo,useState} from "react";
+import {createClient} from "@/lib/supabase";
+import type {deploymentProgress} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+
+type Progress=ReturnType<typeof deploymentProgress>&{historyTruncated?:boolean};
+const time=(value:string|null|undefined)=>value?new Date(value).toLocaleString():"Not recorded";
+const terminal=(state:string|null|undefined)=>state==="completed"||state==="failed";
+export default function OrbitfsOperationProgress({installationId,operationId}:{installationId:string;operationId:string}){
+ const sb=useMemo(()=>createClient(),[]);
+ const [feed,setFeed]=useState<Progress|null>(null);
+ const [issue,setIssue]=useState("");
+ const [copyStatus,setCopyStatus]=useState("");
+ const [refresh,setRefresh]=useState(0);
+ useEffect(()=>{
+  let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
+  const controller=new AbortController();
+  async function read(){
+   let finished=false;
+   try{
+    const {data:{session}}=await sb.auth.getSession();
+    if(disposed)return;
+    if(!session?.access_token){setIssue("Sign in again to view the operation.");return;}
+    const response=await fetch("/api/orbitfs/installations/"+encodeURIComponent(installationId)+"/operations/"+encodeURIComponent(operationId)+"/progress",{headers:{Authorization:"Bearer "+session.access_token},signal:controller.signal,cache:"no-store"});
+    if(!response.ok)throw new Error("Progress feed unavailable. Last verified results are retained.");
+    const result:Progress=await response.json();
+    if(result.operationId!==operationId||result.version!==1||!Array.isArray(result.events))throw new Error("Progress response identity could not be verified.");
+    if(!disposed){setFeed(result);setIssue("");finished=terminal(result.state);}
+   }catch{if(!disposed)setIssue("Progress feed unavailable. Last verified results are retained.");}
+   finally{if(!disposed&&!finished)timer=setTimeout(()=>void read(),3000);}
+  }
+  void read();
+  return()=>{disposed=true;controller.abort();if(timer)clearTimeout(timer);};
+ },[installationId,operationId,sb,refresh]);
+ const state=feed?.state;
+ const incident=feed?.incident;
+ return <section className="orbitLiveConsole" aria-label="Recorded deployment progress">
+  <div className="orbitLiveConsoleHeading"><div><p className="eyebrow">LIVE OPERATIONS</p><h3>{state?String(feed?.action||"Operation").replaceAll("_"," ")+" · "+state.replaceAll("_"," "):"Reading recorded operation"}</h3><p>Operation {operationId}</p></div><span className={"state "+(state==="completed"?"ready":state==="failed"||issue?"waiting":"current")}>{issue?"FEED UNAVAILABLE":state?state.toUpperCase():"CHECKING"}</span></div>
+  <div className="orbitLiveMeta"><span>Started: {time(feed?.startedAt)}</span><span>Last event: {time(feed?.lastActivityAt)}</span><span>Heartbeat: {time(feed?.heartbeatAt)}</span><span>Feed checked: {time(feed?.observedAt)}</span></div>
+  {issue&&<p className="orbitLiveError" role="status">{issue}</p>}
+  {incident&&<div className="inlineStatus orbitBaseStatusError" role="alert"><b>{incident.errorId} · {incident.title}</b><p>{incident.guidance}</p><small>Incident: {incident.incidentId} · Original code: {incident.originalCode} · Recovery: {incident.recoveryState.replaceAll("_"," ")}</small></div>}
+  <div className="orbitLiveActivity"><b>Recorded execution timeline</b>{feed?.events.length?feed.events.map(event=><div className="orbitLiveActivityRow" key={event.id}><span>{event.label} · {event.status.toUpperCase()}</span><small>{time(event.createdAt)}{event.fileCount!==null?" · "+event.fileCount+" files in request":""}{event.migrationCount!==null?" · "+event.migrationCount+" migrations in scope":""}</small></div>):<p className="muted">No correlated execution events recorded yet. Older events are not assigned to this operation.</p>}</div>
+  {feed?.historyTruncated&&<p className="muted">Showing the latest recorded events in this operation.</p>}
+  <div className="orbitBaseRecoveryActions"><button type="button" className="secondary" onClick={()=>setRefresh(value=>value+1)}>Refresh progress</button><button type="button" className="secondary" disabled={!feed} onClick={async()=>{try{await navigator.clipboard.writeText(JSON.stringify(feed,null,2));setCopyStatus("Diagnostic report copied.");}catch{setCopyStatus("Could not copy diagnostic report.");}}}>Copy diagnostic report</button><span role="status">{copyStatus}</span></div>
+ </section>;
+}
