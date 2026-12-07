@@ -195,8 +195,11 @@ export async function runBaseLifecycleOperation(input:{
     const code=String(error?.code||"BASE_OPERATION_FAILED");
     const detail=String(error?.message||"Base lifecycle operation failed.");
     let settled=!lease.acquisitionAttempted;
+    const rejectedProjectCreate=action==="deploy"&&!install.vercel_project_id&&error?.providerProjectCreationRejected===true&&lease.kind==="base_install"&&lease.authorized;
     if(lease.acquired&&(!lease.authorized&&!lease.authorizationAttempted||lease.providerMutationAttempted===false)){
       try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"not_started"});settled=true;}catch{}
+    }else if(lease.acquired&&rejectedProjectCreate){
+      try{await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"project_create_rejected"});settled=true;}catch{}
     }
     try{
       await patchOperation(String(operation.id),{
