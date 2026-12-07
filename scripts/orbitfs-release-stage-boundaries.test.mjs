@@ -1069,3 +1069,19 @@ test("progress feed correlates exact operation events and exposes no raw detail 
  assert.equal(feed.observedAt,"2026-12-07T00:00:20Z");
  assert.doesNotMatch(JSON.stringify(feed),/not-visible|private|percentage|percentComplete/);
 });
+
+
+test("progress route scopes both operation and events to authenticated installation and never returns raw details",()=>{
+ const route=read("src/app/api/orbitfs/installations/[id]/operations/[operationId]/progress/route.ts");
+ assert.match(route,/await requireOrbitUser\(req\)/);
+ assert.match(route,/await loadInstallation\(id,user\.id\)/);
+ assert.match(route,/\.eq\("id",operationId\)\.eq\("installation_id",install\.id\)\.eq\("auth_user_id",user\.id\)/);
+ assert.match(route,/\.eq\("detail->>operationId",operationId\)/);
+ assert.match(route,/deploymentProgress\(operation,rows\.slice\(0,200\)\)/);
+ assert.doesNotMatch(route,/\.insert\(|\.update\(|\.delete\(|claimExecutionLease|vercelApi\(/);
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ assert.match(ledger,/incident=createDeploymentIncident/);
+ assert.match(ledger,/providerReconciliationRequired:!settled/);
+ const deployment=read("src/lib/orbitfs-deployment.ts");
+ assert.match(deployment,/lease\?\.installationId===String\(install\.installation_id\)/);
+});
