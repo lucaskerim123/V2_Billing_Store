@@ -301,7 +301,7 @@ test("receipt replay refuses uncertain or mismatched committed metadata",async()
 
 test("preflight failures release only operations that have not started customer mutation",async()=>{
  const ledger=read("src/lib/orbitfs-base-operations.ts");
- assert.match(ledger,/providerMutationAttempted:action==="update"\|\|action==="update_rollback"\?false:undefined/);
+ assert.match(ledger,/providerMutationAttempted:action==="update"\|\|action==="update_rollback"\|\|action==="initialize"\?false:undefined/);
  assert.match(ledger,/lease\.acquired&&\(!lease\.authorized&&!lease\.authorizationAttempted\|\|lease\.providerMutationAttempted===false\)/);
  const source=read("src/lib/orbitfs-customer-deployer.ts");
  const update=source.slice(source.indexOf("let basePatchResult:any=null"),source.indexOf("const parsed=await readBasePackage(release);",source.indexOf("let basePatchResult:any=null")));
