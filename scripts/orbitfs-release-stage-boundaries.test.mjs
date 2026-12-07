@@ -1085,3 +1085,18 @@ test("progress route scopes both operation and events to authenticated installat
  const deployment=read("src/lib/orbitfs-deployment.ts");
  assert.match(deployment,/lease\?\.installationId===String\(install\.installation_id\)/);
 });
+
+
+test("Base Deployer tracks the exact operation through the read-only timeline including database initialization",()=>{
+ const ui=read("src/app/portal/orbitfs/base/BaseManagementClient.tsx");
+ const panel=read("src/components/OrbitfsOperationProgress.tsx");
+ assert.match(ui,/progressOperation\.installation_id===install\.id/);
+ assert.match(ui,/OrbitfsOperationProgress key=\{progressOperation\.id\}/);
+ assert.match(ui,/\["init","deploy","base_update","rollback","redeploy"\]\.includes\(busy\)/);
+ assert.match(panel,/result\.operationId!==operationId/);
+ assert.match(panel,/setTimeout\(\(\)=>void read\(\),3000\)/);
+ assert.match(panel,/setTimeout\(\(\)=>controller\.abort\(\),12000\)/);
+ assert.match(panel,/Last verified results are retained/);
+ assert.match(panel,/navigator\.clipboard\.writeText\(JSON\.stringify\(feed,null,2\)\)/);
+ assert.doesNotMatch(panel,/percentComplete|Math\.random|role="progressbar"/);
+});
