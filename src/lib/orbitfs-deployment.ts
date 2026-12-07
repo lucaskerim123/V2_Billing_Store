@@ -883,8 +883,18 @@ export async function ensureVercelProject(install:any){
   const name=`${settings.panel_project_prefix}-${String(install.installation_id||install.id).slice(-8)}`.toLowerCase().replace(/[^a-z0-9-]/g,"-");
   let project:any=null;
   try{
-    project=await vercelApi(install.auth_user_id,"/v11/projects",{method:"POST",body:JSON.stringify({name,framework:"sveltekit",nodeVersion:"22.x",ssoProtection:{deploymentType:"prod_deployment_urls_and_all_previews"}})});
+    project=await vercelApi(install.auth_user_id,"/v11/projects",{method:"POST",body:JSON.stringify({name,framework:"sveltekit",ssoProtection:{deploymentType:"prod_deployment_urls_and_all_previews"}})});
   }catch(error:any){
+    // An explicit validation rejection at project creation is terminal:
+    // no project was accepted and no later deployment mutation has run.
+    // Keep transport failures, conflict lookups and other ambiguous errors fenced.
+    if(Number(error?.status)===400){
+      let rejection:any=null;
+      try{rejection=JSON.parse(String(error.message||"").replace(/^Vercel API 400: /,""))?.error;}catch{}
+      if(rejection?.code==="bad_request"&&typeof rejection.message==="string"&&rejection.message.startsWith("Invalid request:")){
+        throw Object.assign(new Error(String(error.message)),{status:400,code:"VERCEL_PROJECT_CREATE_REJECTED",providerProjectCreationRejected:true});
+      }
+    }
     if(Number(error?.status)===403){
       const target=teamId?`Vercel team ${teamId}`:"the selected personal/default Vercel account";
       throw Object.assign(new Error(
