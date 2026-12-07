@@ -21,7 +21,7 @@ export function bearer(req:Request){return String(req.headers.get("authorization
 export async function requireOrbitUser(req:Request){const token=bearer(req);if(!token)throw Object.assign(new Error("Authentication required"),{status:401});const user=await userFromToken(token);return {token,user}}
 export async function requireOrbitAdmin(req:Request){const auth=await requireOrbitUser(req);const ok=await userRpc(auth.token,"has_permission",{p_permission:"licenses.view"});if(ok!==true)throw Object.assign(new Error("Permission denied"),{status:403});return auth}
 export async function requireOrbitAdminManage(req:Request){const auth=await requireOrbitUser(req);const ok=await userRpc(auth.token,"has_permission",{p_permission:"licenses.manage"});if(ok!==true)throw Object.assign(new Error("Permission denied"),{status:403});return auth}
-export function httpError(error:any){const status=Number(error?.status)||500,message=errorMessage(error?.message??error,"Request failed"),code=String(error?.code||(status===401?"UNAUTHENTICATED":status===403?"FORBIDDEN":status===404?"NOT_FOUND":status===409?"CONFLICT":status>=500?"SERVICE_UNAVAILABLE":"REQUEST_FAILED"));return Response.json({error:message,code,operationId:error?.operationId||null,retryable:Boolean(error?.retryable??status>=500)},{status})}
+export function httpError(error:any){const status=Number(error?.status)||500,message=errorMessage(error?.message??error,"Request failed"),code=String(error?.code||(status===401?"UNAUTHENTICATED":status===403?"FORBIDDEN":status===404?"NOT_FOUND":status===409?"CONFLICT":status>=500?"SERVICE_UNAVAILABLE":"REQUEST_FAILED"));const incident=error?.incident;return Response.json({error:incident?`${incident.errorId}: ${incident.title}. ${incident.guidance}`:message,code,operationId:error?.operationId||null,retryable:incident?false:Boolean(error?.retryable??status>=500),...(incident?{incident}:{})},{status,headers:{"cache-control":"no-store"}})}
 
 function storeSupabaseRef(){
   try{return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL||"").hostname.split(".")[0]||""}catch{return ""}
@@ -82,7 +82,15 @@ export async function loadInstallation(id:string,userId:string,allowAdmin=false)
   if(data.auth_user_id!==userId&&!allowAdmin)throw Object.assign(new Error("Permission denied"),{status:403});
   return data;
 }
-export async function event(install:any,type:string,status="info",message="",detail:any={}){await licenseDb().from("orbitfs_deployment_events").insert({installation_id:install.id,auth_user_id:install.auth_user_id,event_type:type,status,message,detail})}
+export async function event(install:any,type:string,status="info",message="",detail:any={}){
+  const lease=currentExecutionLease();
+  const {operationId:_ignored,...metadata}=detail&&typeof detail==="object"&&!Array.isArray(detail)?detail:{};
+  void _ignored;
+  // Never trust a caller-supplied operation id. Only the current execution
+  // context may associate an event with an installation-owned operation.
+  const correlated=lease?.installationId===String(install.installation_id)?{...metadata,operationId:lease.operationId}:metadata;
+  await licenseDb().from("orbitfs_deployment_events").insert({installation_id:install.id,auth_user_id:install.auth_user_id,event_type:type,status,message,detail:correlated});
+}
 
 
 type DatabaseRuntimeAccessContract={
