@@ -7,6 +7,7 @@ import {createClient} from "@/lib/supabase";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {installedUpdateComponents,matchesUpdateInventory,previewUpdateReview,updateComponentLabel} from "@/lib/orbitfs-update-review";
 import V6ConfirmDialog from "@/components/V6ConfirmDialog";
+import OrbitfsOperationProgress from "@/components/OrbitfsOperationProgress";
 
 type Release={
   id?:string;releaseId?:string;version?:string;title?:string;description?:string;
@@ -779,6 +780,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       <div className="orbitV5UpdateActions"><Link className="buttonlink secondary" href={pageUrl("history")}>View event history</Link><Link className="buttonlink" href={pageUrl("catalog")}>Published Updates</Link></div>
     </section>}
 
+    {install?.id&&(section==="progress"||section==="recovery")&&(()=>{const operation=activeOperation||operationHistory[0];return operation?.id&&operation.installation_id===install.id?<OrbitfsOperationProgress key={operation.id} installationId={String(install.id)} operationId={String(operation.id)}/>:null;})()}
     <section className="orbitV5UpdateSupport">
       <div><p className="eyebrow">NEED HELP?</p><h2>Update support</h2><p>Need help with a release, update failure or recovery?</p></div>
       <Link className="buttonlink secondary" href="/portal/support">Contact support ↗</Link>
