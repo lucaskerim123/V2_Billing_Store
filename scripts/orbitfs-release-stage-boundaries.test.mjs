@@ -1031,3 +1031,41 @@ test("only a definitive rejected project creation is settled without retaining a
  assert.match(source,/providerProjectCreationRejected:true/);
  assert.match(ledger,/action==="deploy"&&!install\.vercel_project_id&&error\?\.providerProjectCreationRejected===true/);
 });
+
+
+test("deployer incident registry preserves original failure independently from recovery and never returns raw provider secrets",async()=>{
+ const {createDeploymentIncident}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const raw='Vercel API 400: {"error":{"code":"bad_request","message":"Invalid request: should NOT have additional property \x60nodeVersion\x60."},"token":"secret-value"}';
+ const incident=createDeploymentIncident({operationId:"op-1",action:"deploy",state:"validated",error:{code:"VERCEL_PROJECT_CREATE_REJECTED",status:400,message:raw},reconciliationRequired:true,occurredAt:"2026-12-07T00:00:00Z"});
+ assert.equal(incident.errorId,"OFS-3101");
+ assert.equal(incident.incidentId,"op-1");
+ assert.equal(incident.originalCode,"VERCEL_PROJECT_CREATE_REJECTED");
+ assert.equal(incident.recoveryState,"reconciliation_required");
+ assert.equal(incident.httpStatus,400);
+ assert.doesNotMatch(JSON.stringify(incident),/secret-value|Invalid request/);
+});
+test("existing schema and definitive project rejection are distinct diagnostic failures",async()=>{
+ const {createDeploymentIncident}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const a=createDeploymentIncident({operationId:"op-a",action:"initialize",error:{code:"BASE_DATABASE_ALREADY_INITIALIZED"},reconciliationRequired:false});
+ const b=createDeploymentIncident({operationId:"op-b",action:"deploy",error:{code:"VERCEL_PROJECT_CREATE_REJECTED",message:"Other invalid request"},reconciliationRequired:false});
+ assert.equal(a.errorId,"OFS-2102");
+ assert.equal(a.recoveryState,"database_choice_required");
+ assert.equal(b.errorId,"OFS-3102");
+ assert.equal(b.recoveryState,"review_required");
+});
+test("progress feed correlates exact operation events and exposes no raw detail or fabricated percentage",async()=>{
+ const {deploymentProgress}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const row={id:"op-1",action:"deploy",state:"deploying",created_at:"2026-12-07T00:00:00Z",heartbeat_at:"2026-12-07T00:00:15Z",detail:{fileCount:50,secret:"not-visible"},result:{},error_code:null};
+ const feed=deploymentProgress(row,[
+ {id:"e1",event_type:"deployment.uploading",status:"info",created_at:"2026-12-07T00:00:02Z",detail:{operationId:"op-1",fileCount:50,token:"not-visible"},message:"private"},
+ {id:"e2",event_type:"deployment.completed",status:"ok",created_at:"2026-12-07T00:00:04Z",detail:{operationId:"other"}},
+ {id:"e3",event_type:"deployment.created",status:"info",created_at:"2026-12-07T00:00:05Z",detail:{}}
+ ],"2026-12-07T00:00:20Z");
+ assert.equal(feed.events.length,1);
+ assert.equal(feed.events[0].fileCount,50);
+ assert.equal(feed.state,"deploying");
+ assert.equal(feed.lastActivityAt,"2026-12-07T00:00:02Z");
+ assert.equal(feed.heartbeatAt,row.heartbeat_at);
+ assert.equal(feed.observedAt,"2026-12-07T00:00:20Z");
+ assert.doesNotMatch(JSON.stringify(feed),/not-visible|private|percentage|percentComplete/);
+});
