@@ -1008,3 +1008,26 @@ test("fresh database reset is scoped, transactional and explicitly fenced from p
  assert.match(portal,/confirmDataLoss:true/);
  assert.match(portal,/Update existing database/);
 });
+
+
+test("Vercel project creation does not send unsupported nodeVersion; project update retains Node 22",async()=>{
+ const source=read("src/lib/orbitfs-deployment.ts");
+ const start=source.indexOf("export async function ensureVercelProject"),end=source.indexOf("async function upsertVercelEnv",start);
+ const exports={};const requests=[];
+ const install={id:"local",installation_id:"ofs_test",auth_user_id:"customer"};
+ const db={from:()=>({update:patch=>({eq:()=>({select:()=>({single:async()=>({data:{...install,...patch}})})})})})};
+ vm.runInNewContext(ts.transpileModule(source.slice(start,end),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,billingOrbitfsConfig:async()=>({panel_project_prefix:"orbitfs"}),vercelAccessToken:async()=>({teamId:"team_customer"}),vercelApi:async(user,path,options)=>{requests.push({path,method:options.method,body:JSON.parse(options.body)});return {id:"prj_customer",name:"orbitfs-ofs_test"};},licenseDb:()=>db,event:async()=>{}});
+ await exports.ensureVercelProject(install);
+ assert.equal(requests[0].path,"/v11/projects");
+ assert.equal(requests[0].method,"POST");
+ assert.equal(Object.hasOwn(requests[0].body,"nodeVersion"),false);
+ const protection=source.slice(source.indexOf("export async function ensureStandardPanelProtection"),start);
+ assert.match(protection,/method:"PATCH",body:JSON\.stringify\(\{nodeVersion:"22\.x"\}\)/);
+});
+test("only a definitive rejected project creation is settled without retaining an uncertain provider lock",()=>{
+ const source=read("src/lib/orbitfs-deployment.ts");
+ const ledger=read("src/lib/orbitfs-base-operations.ts");
+ assert.match(source,/code:"VERCEL_PROJECT_CREATE_REJECTED"/);
+ assert.match(source,/providerProjectCreationRejected:true/);
+ assert.match(ledger,/action==="deploy"&&!install\.vercel_project_id&&error\?\.providerProjectCreationRejected===true/);
+});
