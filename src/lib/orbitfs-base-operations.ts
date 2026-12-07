@@ -4,6 +4,7 @@ import {vercelApi,initializeSupabaseDatabase} from "@/lib/orbitfs-deployment";
 import {createHash} from "node:crypto";
 import {licenseDb} from "@/lib/license-api";
 import {runCustomerDeployer,rollbackCustomerUpdate} from "@/lib/orbitfs-customer-deployer";
+import type {DatabaseInitializationMode} from "@/lib/base-install-contract.mjs";
 import type {DeployAction} from "@/lib/orbitfs-deployment";
 
 export type BaseLifecycleAction=DeployAction|"update_rollback"|"initialize";
@@ -68,6 +69,7 @@ export async function runBaseLifecycleOperation(input:{
   channel?:string;
   releaseId?:string;
   reason?:string;
+  databaseMode?:DatabaseInitializationMode;
   idempotencyKey:string;
 }){
   const {install,action}=input;
@@ -79,7 +81,7 @@ export async function runBaseLifecycleOperation(input:{
     releaseId:input.releaseId||null,
     channel:String(input.channel||install.release_channel||"stable").toLowerCase(),
     reason:input.reason||null,
-    ...(action==="initialize"?{databaseProjectRef:install.supabase_project_ref||null}:{})
+    ...(action==="initialize"?{databaseProjectRef:install.supabase_project_ref||null,databaseMode:input.databaseMode||"initialize"}:{})
   });
 
   await expireStaleBaseOperations(String(install.id));
@@ -108,7 +110,7 @@ export async function runBaseLifecycleOperation(input:{
     heartbeat_at:now,
     created_at:now,
     updated_at:now,
-    detail:{version:input.version||null,reason:input.reason||null}
+    detail:{version:input.version||null,reason:input.reason||null,...(action==="initialize"?{databaseMode:input.databaseMode||"initialize",databaseProjectRef:install.supabase_project_ref||null}:{})}
   };
   let operation:any=null;
   const created=await licenseDb().from("orbitfs_deployment_operations").insert(row).select().single();
@@ -125,7 +127,7 @@ export async function runBaseLifecycleOperation(input:{
     throw created.error;
   }
   operation=created.data;
-  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,providerMutationAttempted:action==="update"||action==="update_rollback"?false:undefined,persistMutationStart:async()=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),providerMutationAttempted:true}});},persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),authorityClaim:identity}});}};
+  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,providerMutationAttempted:action==="update"||action==="update_rollback"||action==="initialize"?false:undefined,persistMutationStart:async()=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),providerMutationAttempted:true}});},persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),authorityClaim:identity}});}};
   let heartbeatInFlight=false;
   const heartbeat=setInterval(async()=>{
     if(heartbeatInFlight)return;
@@ -138,7 +140,7 @@ export async function runBaseLifecycleOperation(input:{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
     const freshInstall=await currentInstallation(String(install.id));
     if(action==="initialize"&&(freshInstall.supabase_project_ref!==install.supabase_project_ref||freshInstall.installation_id!==install.installation_id))throw operationError("INSTALLATION_TARGET_CHANGED","Database target changed after the initialization request.",409,false,String(operation.id));
-    const installation=await withExecutionLease(lease,()=>action==="initialize"?initializeSupabaseDatabase(freshInstall,input.releaseId):action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
+    const installation=await withExecutionLease(lease,()=>action==="initialize"?initializeSupabaseDatabase(freshInstall,input.releaseId,input.databaseMode):action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
       const progressPatch:any={state,detail:{...(operation?.detail||{}),...detail}};
       if(detail && typeof detail==="object"){
         if("deploymentId" in detail)progressPatch.vercel_deployment_id=(detail as any).deploymentId||null;
