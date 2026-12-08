@@ -1303,3 +1303,19 @@ test("failed upload stops new calls and waits for in-flight provider calls befor
  release();await rejected;
  assert.deepEqual(started,[0,1]);
 });
+
+test("deployment settings are pinned to packaged application source and reject conflicting or injected provider fields",async()=>{
+ const {resolveDeploymentSettings,deploymentSettingsMatch}=await import('../src/lib/orbitfs-deployment-settings.mjs');
+ const base={engines:{node:"22.x"},scripts:{build:"node tools/prepare-license-runtime.mjs && vite build"},dependencies:{"@sveltejs/adapter-vercel":"6.3.4"}};
+ const files=pkg=>[{file:"package.json",data:Buffer.from(JSON.stringify(pkg)).toString("base64")}];
+ const settings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",nodeVersion:"22.x"};
+ assert.deepEqual(resolveDeploymentSettings(files(base),settings,"base"),settings);
+ assert.equal(deploymentSettingsMatch(files(base),settings,settings,"base"),true);
+ assert.equal(deploymentSettingsMatch(files(base),settings,{...settings,nodeVersion:undefined},"base"),false);
+ assert.equal(resolveDeploymentSettings(files({...base,engines:undefined}),{framework:"sveltekit"},"base").nodeVersion,"22.x");
+ for(const bad of [{...settings,nodeVersion:"24.x"},{...settings,buildCommand:"arbitrary command"},{...settings,rootDirectory:"other"}])assert.throws(()=>resolveDeploymentSettings(files(base),bad,"base"),{code:"DEPLOYMENT_SETTINGS_INVALID"});
+ assert.throws(()=>resolveDeploymentSettings(files({...base,engines:{node:"24.x"}}),settings,"base"),{code:"DEPLOYMENT_SETTINGS_INVALID"});
+ const engine={...base,scripts:{build:"vite build"},dependencies:{},devDependencies:base.dependencies};
+ assert.deepEqual(resolveDeploymentSettings(files(engine),settings,"engine"),settings);
+ assert.throws(()=>resolveDeploymentSettings(files(engine),settings,"base"));
+});

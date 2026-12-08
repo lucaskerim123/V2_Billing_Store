@@ -1,3 +1,4 @@
+import {resolveDeploymentSettings,deploymentSettingsMatch} from "@/lib/orbitfs-deployment-settings.mjs";
 import {providerBuildObservation} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 import {runAcknowledgedUploads} from "@/lib/orbitfs-upload-progress.mjs";
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
@@ -264,6 +265,7 @@ async function readBasePackage(release:any):Promise<{pkg:Package;files:Array<{fi
   }
 
   const files=validateFiles(pkg.files,"Base package");
+  if(!deploymentSettingsMatch(files,pkg.projectSettings,manifest.projectSettings,"base"))fail("Base project settings do not match the approved release artifact",422,"DEPLOYMENT_SETTINGS_INVALID");
   const schemaFile=files.find(file=>file.file===expectedSchemaPath);
   if(!schemaFile||schemaFile.sha256!==expectedSchemaHash)fail("Base package customer database snapshot is missing or has the wrong checksum",422);
 
@@ -276,6 +278,7 @@ async function readCurrentBasePackageForRedeploy(release:any):Promise<{pkg:Packa
   const pkg=parsed.root as Package;
   validateBaseRuntimeOwnership(pkg,release);
   const files=validateFiles(pkg.files,"Installed Base package");
+  if(!deploymentSettingsMatch(files,pkg.projectSettings,release?.manifest?.projectSettings,"base"))fail("Installed Base project settings do not match the approved release artifact",422,"DEPLOYMENT_SETTINGS_INVALID");
   validateDeployableBaseFiles(files);
   return {pkg,files,artifactSha256:parsed.artifactSha256};
 }
@@ -791,12 +794,13 @@ async function prepareBaseUpdatePatch(install:any,release:any,patch:any){
   assertBasePatchSuccessor(head,patch?.baseSource,{releaseId:String(release.id),version:String(release.version)});
   const mergedFiles=composeBaseReleaseFiles(current.files,previousPatches,{files:patchFiles,deletePaths});
   validateDeployableBaseFiles(mergedFiles);
-  return {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths};
+  const projectSettings=resolveDeploymentSettings(mergedFiles,current.pkg.projectSettings,"base");
+  return {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths,projectSettings};
 }
 async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,patch:any,channel:string,progress?:OperationProgress,prepared?:Awaited<ReturnType<typeof prepareBaseUpdatePatch>>){
   const lease=currentExecutionLease();
   if(!lease?.acquired||!lease.authorized||lease.installationId!==String(install.installation_id)||lease.releaseId!==String(release.id)||!lease.executionComponents?.includes("base")||!progress||!prepared)fail("Base patch requires the exact tracked and authorized preflight",409,"OPERATION_CONTEXT_REQUIRED");
-  const {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths}=prepared!;
+  const {projectId,previousDeploymentId,current,mergedFiles,patchFiles,deletePaths,projectSettings}=prepared!;
   if(await basePatchProduction(install,projectId)!==previousDeploymentId)fail("Base production changed since patch preflight",409,"BASE_PATCH_PRODUCTION_CHANGED");
   await heartbeatExecutionLease(lease!);
   await refreshBasePanelUrlEnv(install);
@@ -805,7 +809,7 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   const body:any={
     name:install.vercel_project_name||`orbitfs-${String(install.installation_id||"").slice(-8)}`.toLowerCase(),
     project:projectId,target:"production",autoAssignCustomDomains:false,files:uploadedFiles,
-    projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(current.pkg.projectSettings||{}),nodeVersion:"22.x"},
+    projectSettings,
     meta:{
       orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:"update-base-patch",
       orbitfsChannel:channel,orbitfsSourceCommit:String(bundle.sourceCommit||expectedSource(release)),
@@ -1174,6 +1178,8 @@ async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,
       files[index]={file:row.file,data:bytes!.data!,sha256:row.sha256,size:row.size,component:row.component};
     }
   }));
+  if(!deploymentSettingsMatch(incoming,engine.projectSettings,release?.manifest?.payloads?.engine?.projectSettings,"engine"))fail("Engine project settings do not match the approved release artifact",422,"DEPLOYMENT_SETTINGS_INVALID");
+  const projectSettings=resolveDeploymentSettings(files,engine.projectSettings,"engine");
   const componentVersions={...(prior.componentVersions||{})};
   for(const component of components){
     const version=String(engine.componentVersions?.[component]||"").trim();
@@ -1183,7 +1189,7 @@ async function prepareDirectEngineUpdate(install:any,release:any,engine:Package,
   const priorHost={releaseId:host.releaseId,releaseVersion:host.releaseVersion,releaseChannel:host.releaseChannel,releaseSha256:host.releaseSha256,releaseSourceCommit:host.releaseSourceCommit,releaseFileCount:host.releaseFileCount,distribution:host.distribution,updaterConnected:host.updaterConnected,updaterProvider:host.updaterProvider,updaterProtocol:host.updaterProtocol,deploymentId:previousDeploymentId,deploymentUrl:host.deploymentUrl};
   const previousEngine={version:prior.version,releaseId:prior.releaseId,sha256:prior.sha256,sourceCommit:prior.sourceCommit,components:prior.components,componentVersions:prior.componentVersions,fileInventory:prior.fileInventory,deploymentId:previousDeploymentId,activatedAt:prior.activatedAt};
   const checkpoint={format:"orbitfs-billing-engine-checkpoint-v1",operationId:lease.operationId,installationId:String(install.installation_id),projectId,previousDeploymentId,releaseId:String(release.id),components,previousEngine,previousHost:priorHost,candidateDeploymentId:null,phase:"prepared",createdAt:new Date().toISOString()};
-  return {host,hostUrl,projectId,projectName:String(project.name),previousDeploymentId,files,componentVersions,checkpoint};
+  return {host,hostUrl,projectId,projectName:String(project.name),previousDeploymentId,files,componentVersions,checkpoint,projectSettings};
 }
 async function signedEngineHealth(install:any,url:string,projectId:string){
   const origin=normalizedHttpsOrigin(url);
@@ -1219,7 +1225,7 @@ async function commitEngineInventory(install:any,expectedDeploymentId:string,hos
 }
 async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBundle,engine:Package,channel:string,components:string[],prepared:Awaited<ReturnType<typeof prepareDirectEngineUpdate>>,progress?:OperationProgress){
   const lease=engineExecutionLease(install,String(release.id),components);
-  const {host,hostUrl,projectId,projectName,previousDeploymentId,files,componentVersions,checkpoint}=prepared;
+  const {host,hostUrl,projectId,projectName,previousDeploymentId,files,componentVersions,checkpoint,projectSettings}=prepared;
   const initial=await productionEngineDeployment(install,projectId);
   if(initial.id!==previousDeploymentId)fail("Engine production changed after authorization",409,"ENGINE_PRODUCTION_CHANGED");
   await heartbeatExecutionLease(lease);
@@ -1234,7 +1240,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   const created=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify({
     name:projectName,project:projectId,target:"production",autoAssignCustomDomains:false,files:uploaded,
     env:metadataEnv,build:{env:metadataEnv},
-    projectSettings:{framework:"sveltekit",buildCommand:"npm run build",installCommand:"npm ci",nodeVersion:"22.x"},
+    projectSettings,
     meta:{orbitfsDistribution:"orbitfs-store-package-v1",orbitfsInstallationId:String(install.installation_id),orbitfsReleaseVersion:String(release.version),orbitfsReleaseId:String(release.id),orbitfsEngineDeployerProtocol:String(host.updaterProtocol||1),installationRoute:"billing_store",orbitfsExecutor:"orbitfs-updater-v2",orbitfsOperationId:lease.operationId}
   })});
   const deploymentId=String(created?.id||created?.uid||"");
@@ -1446,7 +1452,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
       project:projectId,
       target:"production",
       files:uploadedFiles,
-      projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(target.pkg.projectSettings||{}),nodeVersion:"22.x"},
+      projectSettings:resolveDeploymentSettings(target.files,target.pkg.projectSettings,"base"),
       meta:{orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:"base_update",orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(target.pkg.sourceCommit||expectedSource(release)),orbitfsInstallationRoute:"billing_store"}
     };
     await progress?.("deploying",{projectId,fileCount:target.files.length,databaseMigrations:migrations});
@@ -1530,7 +1536,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
         project:projectId,
         target:"production",
         files:uploadedFiles,
-        projectSettings:{framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(previousPackage.pkg.projectSettings||{}),nodeVersion:"22.x"},
+        projectSettings:resolveDeploymentSettings(previousPackage.files,previousPackage.pkg.projectSettings,"base"),
         meta:{orbitfsReleaseId:currentReleaseId,orbitfsVersion:currentVersion,orbitfsAction:"base_update_recovery",orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(previousPackage.pkg.sourceCommit||expectedSource(currentRelease)),orbitfsInstallationRoute:"billing_store"}
       };
       const restored=await vercelApi(String(install.auth_user_id),"/v13/deployments",{method:"POST",body:JSON.stringify(recoveryBody)});
@@ -2040,7 +2046,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const installedDatabaseSchema=String(deploymentInstall.schema_version||"").trim();
   const requireExactDatabaseSchema=release?.manifest?.compatibility?.databaseSchema?.required===true||release?.manifest?.requireDatabaseSchemaMatch===true;
   if(requireExactDatabaseSchema&&packageDatabaseSchema&&installedDatabaseSchema&&packageDatabaseSchema!==installedDatabaseSchema)fail(`Base release ${release.version} explicitly requires database schema ${packageDatabaseSchema}, but this installation is initialized with schema ${installedDatabaseSchema}.`,409);
-  const projectSettings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(parsed.pkg.projectSettings||{}),nodeVersion:"22.x"};
+  const projectSettings=resolveDeploymentSettings(parsed.files,parsed.pkg.projectSettings,"base");
   const deploymentFiles=baseVercelDeploymentFiles(parsed.files);
   await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,baseExecutionPhase:"uploading",uploadedFileCount:0});
   await event(install,"deployment.uploading","info",`Uploading ${deploymentFiles.length} verified Base application files to Vercel`,{action,releaseId:release.id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,databaseAssetsExcluded:parsed.files.length-deploymentFiles.length});
