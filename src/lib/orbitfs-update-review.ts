@@ -26,7 +26,7 @@ export function previewUpdateReview(release:any,snapshot:any,install:any,binding
  const issues:string[]=[];
  if(!inventoryReady)issues.push("Verify current installed provider inventory.");
  if(!targets.length||targets.some(key=>!components.includes(key as Component)))issues.push("The release has an unknown or missing component scope.");
- const minimumBase=String(Object.hasOwn(manifest||{},"operatorMinimumBaseVersion")?manifest.operatorMinimumBaseVersion||"":manifest?.minimumBaseVersion||"").trim();
+ const minimumBase=String(manifest?.operatorMinimumBaseVersion||"").trim();
  const minimum=compareOrbitReleaseVersions(install?.release_version,minimumBase);
  if(minimumBase&&(minimum===null||minimum<0))issues.push("The installed Base baseline does not meet the approved minimum Base version.");
  const requiredChannel=String(manifest?.baseCompatibilityChannel||manifest?.minimumBaseChannel||"").trim().toLowerCase();

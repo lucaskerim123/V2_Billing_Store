@@ -1361,3 +1361,5 @@ test("published Updates remain reviewable even when execution evidence is incomp
  assert.match(review,/if\(minimumBase&&\(minimum===null\|\|minimum<0\)\)/);
  assert.match(review,/installed or target version evidence missing/);
 });
+
+test("Billing Admin is the sole optional minimum Base policy source",()=>{const review=read("src/lib/orbitfs-update-review.ts");const executor=read("src/lib/orbitfs-customer-deployer.ts");assert.match(review,/const minimumBase=String\(manifest\?\.operatorMinimumBaseVersion/);assert.match(executor,/const requiredBase=String\(release\.manifest\?\.operatorMinimumBaseVersion/);assert.doesNotMatch(executor,/const artifactMinimum=/);assert.doesNotMatch(read("src/app/portal/orbitfs/releases/UpdateReleaseClient.tsx"),/Approved minimum Base version unavailable/);});

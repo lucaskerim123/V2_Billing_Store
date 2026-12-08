@@ -14,7 +14,7 @@ function normalize(r:any,override?:any){
     changelog:override?.changelog??m.customer_changelog??m.customerChangelog??r.changelog??r.notes??null,
     customerNotes:override?.customer_notes??m.customer_notes??m.customerNotes??"",
     internalNotes:m.internal_notes||m.internalNotes||"",severity:m.severity||"normal",required:m.required===true,
-    rollout:m.rollout||"public",minimumVersion:Object.hasOwn(m,"operatorMinimumBaseVersion")?m.operatorMinimumBaseVersion:m.minimumBaseVersion||m.minimum_base_version||m.minimum_version||m.minimumVersion||null,
+    rollout:m.rollout||"public",minimumVersion:m.operatorMinimumBaseVersion||null,
     rollbackVersion:m.rollback_version||m.rollbackVersion||null,components:Array.isArray(m.components)?m.components:[],
     sourceCommit:r.source_sha||r.source_commit||null,sourceRepo:r.source_repo||null,sourceRef:r.source_ref||null,
     artifactUrl:r.artifact_url||null,checksum:r.checksum||null,artifactName:r.artifact_name||null,
