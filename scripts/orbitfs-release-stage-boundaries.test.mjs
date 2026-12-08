@@ -1149,3 +1149,18 @@ test("Base submission checkpoints retain exact operation identity, measured uplo
  assert.ok(base.indexOf('baseExecutionPhase:"submitting"')<base.indexOf('"/v13/deployments",{method:"POST"'));
  assert.ok(base.indexOf('baseExecutionPhase:"building"')<base.indexOf('const mirror=await licenseDb()'));
 });
+
+
+test("initial Base installation is distinct from an installed application's Update or recovery",async()=>{
+ const {hasInstalledBase,assertInitialBaseDeployment}=await import("../src/lib/base-install-contract.mjs");
+ const prepared={installation_id:"inst",release_id:"rel",database_initialized_at:"2026-12-08",vercel_project_id:"prj",state:"failed"};
+ assert.equal(hasInstalledBase(prepared),false);
+ assert.doesNotThrow(()=>assertInitialBaseDeployment(prepared));
+ assert.throws(()=>assertInitialBaseDeployment({...prepared,state:"ready"}),{code:"SYSTEM_UPDATER_REQUIRED"});
+ const installed={...prepared,metadata:{baseUpdater:{status:"installed",installationId:"inst",baseProjectId:"prj"}}};
+ assert.throws(()=>assertInitialBaseDeployment(installed),{code:"SYSTEM_UPDATER_REQUIRED"});
+ assert.doesNotThrow(()=>assertInitialBaseDeployment({...installed,vercel_project_id:null,state:"configuring"}));
+ assert.doesNotThrow(()=>assertInitialBaseDeployment({...installed,installation_id:"new-inst"}));
+ const executor=read("src/lib/orbitfs-customer-deployer.ts");
+ assert.ok(executor.includes('if(action==="deploy"){\n    assertInitialBaseDeployment(install);'));
+});

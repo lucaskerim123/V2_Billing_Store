@@ -10,7 +10,7 @@ import {licenseDb} from "@/lib/license-api";
 import {claimExecutionLease,heartbeatExecutionLease,masterDownloadReleaseArtifact,masterExecuteDeployment,masterReleases,masterRequest,type MasterDeploymentResult} from "@/lib/master-api";
 import {releaseDatabasePackageReferences,releaseHasDatabasePackageContract,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
 import {billingOrbitfsConfig,configureVercel,resolveProductionUrl,refreshBasePanelUrlEnv,ensureSelectedBaseVercelAliasOnDeployment,checkPublicPanelHealth,ensureStandardPanelProtection,customerInstallationDbSecret,customerVercelCredentials,ensureVercelProject,ensureCustomerDatabaseRuntimeAccess,event,requireSystem,supabaseApi,vercelApi,type DeployAction} from "@/lib/orbitfs-deployment";
-import {resolveInitializedBaseRelease,assertInitializedBaseArtifact} from "@/lib/base-install-contract.mjs";
+import {resolveInitializedBaseRelease,assertInitializedBaseArtifact,assertInitialBaseDeployment} from "@/lib/base-install-contract.mjs";
 import {customerReleaseChannels} from "@/lib/orbitfs-release-channels";
 import {reportDevPanelReleaseEvent} from "@/lib/dev-panel-events";
 import {errorMessage} from "@/lib/error-message";
@@ -1726,6 +1726,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId);
   if(action==="redeploy"&&(String(release.id)!==String(install.release_id)||String(release.version)!==String(install.release_version)||String(release.checksum||release.sha256||"").toLowerCase()!==String(install.release_sha256||"").toLowerCase()))fail("Redeploy artifact differs from the exact installed Base baseline.",409,"BASE_REDEPLOY_RELEASE_MISMATCH");
   if(action==="deploy"){
+    assertInitialBaseDeployment(install);
     assertInitializedBaseArtifact(install,release);
     // Never create a duplicate production deployment while an earlier attempt
     // is still running. A failed build may be retried in the existing project.

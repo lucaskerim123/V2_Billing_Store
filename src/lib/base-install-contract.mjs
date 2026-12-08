@@ -1,5 +1,15 @@
 const conflict=(message,code)=>{throw Object.assign(new Error(message),{status:409,code});};
 const value=v=>String(v??"").trim();
+// A database-pinned release alone is not an installed application.
+export function hasInstalledBase(install){
+  if(!install)return false;
+  if(value(install.state)==="ready"&&value(install.release_id))return true;
+  const updater=install.metadata?.baseUpdater;
+  return Boolean(value(install.vercel_project_id)&&value(install.installation_id)&&updater?.status==="installed"&&value(updater.installationId)===value(install.installation_id)&&value(updater.baseProjectId)===value(install.vercel_project_id));
+}
+export function assertInitialBaseDeployment(install){
+  if(hasInstalledBase(install))conflict("Base is already installed. Use System Updater or the authorized recovery flow.","SYSTEM_UPDATER_REQUIRED");
+}
 export function resolveInitializedBaseRelease(install,requestedId,requestedVersion,channel){
   if(!install.database_initialized_at)conflict("Initialize the selected Base database before deploying the application.","BASE_DATABASE_REQUIRED");
   const id=value(install.release_id),version=value(install.release_version);

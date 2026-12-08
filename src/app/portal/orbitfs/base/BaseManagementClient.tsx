@@ -9,6 +9,7 @@ import {errorMessage} from "@/lib/error-message";
 import {isCanonicalLicenseUsable} from "@/lib/license-status";
 import V6ConfirmDialog from "@/components/V6ConfirmDialog";
 import OrbitfsOperationProgress from "@/components/OrbitfsOperationProgress";
+import {hasInstalledBase} from "@/lib/base-install-contract.mjs";
 
 const hasBase=(b:any)=>b?.license_product_key==="orbitfs_base"||!!b?.components?.orbitfs_base||!!b?.components?.orbitfs_panel;
 const usableLicence=(b:any)=>isCanonicalLicenseUsable(b);
@@ -427,6 +428,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
   async function deploy(action:"deploy"|"rollback"|"redeploy",version?:string,releaseId?:string,confirmed=false,confirmedReason=""){
     if(!install)return;
     if(activeOperation){setMsg(label(activeOperation.action)+" is already "+label(activeOperation.state)+". Deployment status below will update automatically.");return}
+    if(action==="deploy"&&!pendingBaseForceReinstall&&hasInstalledBase(install)){setMsg("Base is already installed. Use System Updater or the authorized recovery flow.");return;}
     if(action==="deploy"&&!releaseId&&!pendingBaseForceReinstall){releaseId=String(install.release_id||"");version=String(install.release_version||"");}
     const actionLabel=action==="redeploy"?"Redeploy installed Base":action==="rollback"?"Rollback Base":"Install Base";
     if(!confirmed){
@@ -740,7 +742,7 @@ export default function MyOrbitFS({section="overview",embedded=false}:{section?:
       <div className="ob26HeaderMain">
         <div>
           <span className="ob26Kicker">MY ORBITFS · BASE MANAGEMENT</span>
-          <h1>Orbit Deployer</h1>
+          <h1>Deployment Control Panel</h1>
           <p>Manage your installed Base release, live runtime, provider connections and recovery. Existing system Updates are performed in System Updater.</p>
         </div>
         <div className="ob26HeaderActions">
