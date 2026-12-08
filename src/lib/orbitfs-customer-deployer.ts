@@ -2025,10 +2025,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const parsed=await readBasePackage(release);
   const baseLease=currentExecutionLease();
   if(!baseLease?.acquired||!baseLease.authorized||!progress)fail("Base execution requires a tracked authoritative operation and checkpoint writer",409,"OPERATION_CONTEXT_REQUIRED");
-  if(action==="deploy"&&!install.vercel_project_id){
-    await progress!("deploying",{baseExecutionPhase:"project_creating"});
-    install=await ensureVercelProject(install);
-  }
+  // Record the checkpoint before the sole, explicitly guarded project creation.
+  if(action==="deploy"&&!install.vercel_project_id)await progress!("deploying",{baseExecutionPhase:"project_creating"});
+  if(action==="deploy"&&!install.vercel_project_id)install=await ensureVercelProject(install);
   await progress!("deploying",{baseExecutionPhase:"project_recorded",projectId:install.vercel_project_id||null});
   if(!install.vercel_project_id)fail("Customer Vercel project is unavailable for this deployment action",409,"BASE_PROJECT_NOT_FOUND");
   await ensureStandardPanelProtection(install);
