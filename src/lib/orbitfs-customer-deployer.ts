@@ -678,14 +678,6 @@ async function applyUpdateBaseDatabaseMigrations(install:any,release:any){
   } as Package;
   return applyBaseDatabaseMigrations(install,currentRelease,release,packageView,files);
 }
-async function deploymentDiagnostics(userId:string,id:string){
-  try{
-    const events=await vercelApi(userId,`/v3/deployments/${encodeURIComponent(id)}/events?direction=backward&follow=0&limit=80&builds=1`,{method:"GET"});
-    const rows=Array.isArray(events)?events:[];
-    const lines=rows.map((entry:any)=>String(entry?.payload?.text||entry?.text||entry?.payload?.info?.name||"").trim()).filter(Boolean);
-    return lines.slice(0,12);
-  }catch{return [] as string[]}
-}
 async function waitForReady(install:any,id:string,projectId:string,componentGroup:"base"|"engine"="base"):Promise<any>{
   const userId=String(install.auth_user_id);
   const deadline=Date.now()+Math.max(120000,Number(process.env.ORBITFS_CUSTOMER_DEPLOY_TIMEOUT_MS||600000));let last:any=null,lastObserved="";
@@ -700,10 +692,11 @@ async function waitForReady(install:any,id:string,projectId:string,componentGrou
     }
     if(state==="READY")return last;
     if(["ERROR","CANCELED","CANCELLED","BLOCKED"].includes(state)){
-      const diagnostics=await deploymentDiagnostics(userId,id);
-      const native=String(last?.errorMessage||last?.error?.message||last?.errorCode||last?.error?.code||"").trim();
-      const detail=[native,...diagnostics].filter(Boolean).join(" | ").slice(0,4000);
-      const error=Object.assign(new Error(`Vercel deployment failed (${state})${detail?`: ${detail}`:""}`),{status:502,code:String(last?.errorCode||last?.error?.code||"VERCEL_DEPLOYMENT_FAILED"),deploymentId:id,diagnostics});
+      // Provider messages and log text may contain environment values. The
+      // authenticated build console exposes only allowlisted lines separately.
+      const native=String(last?.errorCode||last?.error?.code||"");
+      const code=/^[A-Z][A-Z0-9_]{0,79}$/.test(native)?native:"VERCEL_DEPLOYMENT_FAILED";
+      const error=Object.assign(new Error(`Vercel deployment failed (${state}). Review the operation build console.`),{status:502,code,deploymentId:id});
       throw error;
     }
     await new Promise(r=>setTimeout(r,15000));
@@ -722,7 +715,7 @@ async function registerInstalledBaseRoute(baseUrl:string,install:any,deploymentI
     signal:AbortSignal.timeout(30000)
   });
   const body:any=await response.json().catch(()=>({}));
-  if(!response.ok)fail(errorMessage(body?.error??body?.message??body,`Deployed Base setup registration returned ${response.status}`),response.status<500?response.status:502,"BASE_SETUP_ROUTE_REGISTRATION_FAILED",response.status>=500);
+  if(!response.ok)fail(`Deployed Base setup registration returned HTTP ${response.status}. Verify the recorded runtime and setup route.`,response.status<500?response.status:502,"BASE_SETUP_ROUTE_REGISTRATION_FAILED",response.status>=500);
   if(body?.installation?.route!=="billing_store")fail("Deployed Base did not confirm the Billing Store installation route",502,"BASE_SETUP_ROUTE_REGISTRATION_FAILED",true);
   return body;
 }
@@ -1571,7 +1564,7 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
 async function reportDeploymentFailure(install:any,input:{action:DeployAction;releaseId:string;licenseId:string;channel:string;productVersion?:string},error:unknown){
   const message=errorMessage(error,"Deployment failed");
   await Promise.allSettled([
-    masterExecuteDeployment({action:input.action,phase:"failed",releaseId:input.releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:input.licenseId,channel:input.channel,productVersion:input.productVersion,previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null,error:message}),
+    masterExecuteDeployment({action:input.action,phase:"failed",releaseId:input.releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:input.licenseId,channel:input.channel,productVersion:input.productVersion,previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null,error:message,errorCode:(error as any)?.code,httpStatus:(error as any)?.status}),
     // Update execution is separate from Base installation health. A rejected
     // or failed Update must never overwrite an otherwise valid Base install
     // as failed; Update state is reported through deployment authority + events.

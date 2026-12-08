@@ -183,13 +183,18 @@ export async function finishExecutionLease(lease:ExecutionLease,outcome:"complet
   if(!operation?.finished_at||operation?.outcome!==outcome)throw Object.assign(new Error("License Manager did not confirm terminal execution ownership."),{status:503,code:"OPERATION_FINISH_UNVERIFIED"});
   lease.acquired=false;
 }
+import {createDeploymentIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 export async function masterExecuteDeployment(input:any):Promise<MasterDeploymentResult>{
   const phase=String(input.phase||"authorize"),lease=currentExecutionLease();
   if(lease&&phase==="authorize")await claimExecutionLease(input);
   if(lease&&(!lease.acquired||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")||lease.releaseId!==String(input.releaseId||"")||lease.kind!==operationKind(input)))throw Object.assign(new Error("Deployment request does not match the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   // An unconfirmed authorization response is not proof that authority was never granted.
   if(lease&&phase==="authorize")lease.authorizationAttempted=true;
-  const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...input,phase,...(lease?{operationId:lease.operationId}:{})})},"deployer") as MasterDeploymentResult;
+  // Do not transmit raw exception messages in failure receipts. License
+  // Manager owns the registry and binds this observation to the exact lease.
+  const {error:rawError,errorCode,httpStatus,...receiptInput}=input;
+  const incident=phase==="failed"&&lease?createDeploymentIncident({operationId:lease.operationId,action:input.action,error:{code:errorCode,message:rawError,status:httpStatus}}):undefined;
+  const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...receiptInput,phase,...(lease?{operationId:lease.operationId}:{}),...(incident?{incident}: {})})},"deployer") as MasterDeploymentResult;
   if(lease){
     if(phase==="authorize"){
       if(result.ok!==true||result.authorized!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not authorize this exact release."),{status:403,code:"DEPLOYMENT_NOT_AUTHORIZED"});

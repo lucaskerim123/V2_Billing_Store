@@ -34,7 +34,7 @@ function classify(code,message,action){
  if(/invalid.client.secret|invalid_client/i.test(message))return "OFS-1101";
  if(code==="VERCEL_PROJECT_CREATE_REJECTED")return "OFS-3102";
  if(/BUILD_UTILS_SPAWN_1|VERCEL_DEPLOYMENT_FAILED/.test(code)||/BUILD_UTILS_SPAWN_1|build failed|Vercel deployment failed/i.test(message))return "OFS-4101";
- if(/setup registration/i.test(message))return "OFS-5101";
+ if(/BASE_SETUP_ROUTE_(?:REGISTRATION_FAILED|UNAVAILABLE)/.test(code)||/setup registration/i.test(message))return "OFS-5101";
  if(/no published Engine-backed Update/i.test(message))return "OFS-6101";
  if(/Engine registration/i.test(message))return "OFS-6102";
  if(/Shared Engine deployment already in progress/i.test(message))return "OFS-6103";

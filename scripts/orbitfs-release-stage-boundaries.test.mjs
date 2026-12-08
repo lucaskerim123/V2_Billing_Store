@@ -1164,3 +1164,14 @@ test("initial Base installation is distinct from an installed application's Upda
  const executor=read("src/lib/orbitfs-customer-deployer.ts");
  assert.ok(executor.includes('if(action==="deploy"){\n    assertInitialBaseDeployment(install);'));
 });
+
+
+test("failed Vercel build retains provider code without embedding raw log or error text",()=>{
+ const executor=read("src/lib/orbitfs-customer-deployer.ts");
+ const wait=executor.slice(executor.indexOf("async function waitForReady("),executor.indexOf("async function registerInstalledBaseRoute("));
+ assert.doesNotMatch(wait,/last\?\.errorMessage|last\?\.error\?\.message|deploymentDiagnostics\(/);
+ assert.match(wait,/VERCEL_DEPLOYMENT_FAILED/);
+ const master=read("src/lib/master-api.ts");
+ assert.match(master,/const \{error:rawError,errorCode,httpStatus,\.\.\.receiptInput\}=input/);
+ assert.match(master,/JSON\.stringify\(\{\.\.\.receiptInput,phase/);
+});
