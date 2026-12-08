@@ -210,7 +210,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
     if(path.startsWith("/v4/aliases/"))return domainAlias;
     if(path.startsWith("/v6/domains/"))return domainConfig;
     if(path.endsWith("/domains"))return {domains:domainEntries};
-    if(path.startsWith("/v9/projects/"))return {id,targets:{production:{id:production[id]}}};
+    if(path.startsWith("/v9/projects/"))return {id,targets:production[id]===null?{}:{production:{id:production[id]}}};
     throw Error("unexpected provider request");
   }}
  };
@@ -1189,4 +1189,50 @@ test("authority incident projection rejects unrelated receipts and retains local
  assert.doesNotMatch(JSON.stringify(incident),/private/);
  assert.equal(verifiedAuthorityIncident(row,{...remote,operation:{...remote.operation,license_id:"other"}}),null);
  assert.equal(verifiedAuthorityIncident(row,{...remote,receipt:{...remote.receipt,incident:{...remote.receipt.incident,artifactSha256:"b".repeat(64)}}}),null);
+});
+
+
+function initialBaseRecoveryFixture(change){
+ return recoveryFixture({components:["base"],change:x=>{
+  const {install,authority,local,receipt,production,candidates,providerDeployments}=x;
+  const checksum="a".repeat(64),deploymentId="dpl_candidate";
+  local.action="deploy";local.detail.authorityClaim.kind="base_install";authority.operation_kind="base_install";
+  authority.reported_phase="failed";receipt.phase="failed";receipt.action="deploy";
+  Object.assign(install,{state:"failed",database_initialized_at:local.heartbeat_at,release_id:receipt.release_id,release_sha256:checksum,vercel_deployment_id:deploymentId,production_url:null,last_deployment_at:null,metadata:{}});
+  local.detail.baseSubmission={operationId:local.id,installationId:install.installation_id,releaseId:receipt.release_id,projectId:install.vercel_project_id,previousDeploymentId:null,artifactSha256:checksum,startedAt:local.heartbeat_at};
+  local.detail.baseCandidateDeploymentId=deploymentId;local.detail.baseExecutionPhase="building";
+  const candidate={id:deploymentId,uid:deploymentId,projectId:install.vercel_project_id,target:"production",readyState:"ERROR",meta:{orbitfsOperationId:local.id,orbitfsInstallationId:install.installation_id,orbitfsReleaseId:receipt.release_id,orbitfsAction:"deploy"}};
+  candidates.push(candidate);providerDeployments[deploymentId]=candidate;
+  production.prj_base=null;change?.(x);
+ }});
+}
+test("failed initial Base build reconciles its exact terminal candidate without creating or resetting infrastructure",async()=>{
+ const f=initialBaseRecoveryFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(f.finished[0][2].providerState,"initial_base_candidate_failed");
+ assert.equal(f.finished[0][3],f.heartbeat);
+ assert.equal(f.mirrorWrites.length,0);
+ assert.equal(f.reports.length,0);
+});
+test("initial Base reconciliation retains locks on ambiguous candidates, existing production, and wrong checksums",async()=>{
+ for(const change of [
+  x=>{x.providerDeployments.dpl_candidate.readyState="READY";},
+  x=>{x.production.prj_base="dpl_existing";},
+  x=>{x.local.detail.baseSubmission.artifactSha256="b".repeat(64);},
+  x=>{x.providerDeployments.dpl_candidate.meta.orbitfsOperationId="other";},
+  x=>{x.install.metadata.baseUpdater={status:"installed"};},
+  x=>{x.local.detail.baseCandidateDeploymentId=null;x.install.vercel_deployment_id=null;x.candidates.push({...x.candidates[0],id:"dpl_other",uid:"dpl_other"});}
+ ]){
+  const f=initialBaseRecoveryFixture(change);
+  await assert.rejects(f.run(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+  assert.equal(f.finished.length,0);
+  assert.equal(f.writes.length,0);
+ }
+});
+test("lost initial Base submission response reconciles a unique exact failed candidate only",async()=>{
+ const f=initialBaseRecoveryFixture(x=>{x.local.detail.baseExecutionPhase="submitting";x.local.detail.baseCandidateDeploymentId=null;x.install.vercel_deployment_id=null;});
+ await f.run();
+ assert.equal(f.finished[0][2].deploymentId,"dpl_candidate");
+ assert.ok(f.reads.some(path=>path.startsWith("/v6/deployments?")));
 });

@@ -1728,7 +1728,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       const priorState=String(prior?.readyState||prior?.state||"").toUpperCase();
       if(priorState==="READY")fail("The existing deployment is already ready. Refresh installation status instead of retrying.",409,"BASE_DEPLOYMENT_ALREADY_READY");
       if(!["ERROR","CANCELED","CANCELLED"].includes(priorState))fail("The existing deployment has not reached a failed terminal state. Refresh its status before retrying.",409,"BASE_DEPLOYMENT_NOT_TERMINAL",true);
-      if(prior?.projectId&&String(prior.projectId)!==String(install.vercel_project_id||""))fail("The previous deployment does not belong to this installation's project.",409,"BASE_PROJECT_MISMATCH");
+      if(String(prior?.id||prior?.uid||"")!==String(install.vercel_deployment_id)||!install.vercel_project_id||String(prior?.projectId||"")!==String(install.vercel_project_id))fail("The previous deployment does not belong to this installation's project.",409,"BASE_PROJECT_MISMATCH");
     }
   }
   // Authorization must succeed before touching the customer's deployment.
@@ -2017,6 +2017,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     }
   }
   const parsed=await readBasePackage(release);
+  if(String(deploymentAuthorization?.release?.artifactSha256||"").toLowerCase()!==parsed.artifactSha256.toLowerCase())fail("The Base artifact differs from the exact authorized release checksum",409,"BASE_AUTHORITY_CHECKSUM_MISMATCH");
   const baseLease=currentExecutionLease();
   if(!baseLease?.acquired||!baseLease.authorized||!progress)fail("Base execution requires a tracked authoritative operation and checkpoint writer",409,"OPERATION_CONTEXT_REQUIRED");
   // Record the checkpoint before the sole, explicitly guarded project creation.

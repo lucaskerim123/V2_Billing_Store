@@ -39,7 +39,19 @@ function interruptedUpdateSubmission(install:any,operationId:string,local:any,cl
  if(!["submitting","building"].includes(phase)||!projectId||!previousDeploymentId||exact(submission?.projectId)!==projectId||exact(submission?.previousDeploymentId)!==previousDeploymentId||exact(submission?.releaseId)!==claim.releaseId||exact(submission?.installationId)!==claim.installationId||!Number.isFinite(startedAt)||Date.now()-startedAt<STALE_MS)return null;
  return {operationId,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId:exact(detail[base?"basePatchDeploymentId":"engineDeploymentId"]),componentGroup:base?"base":"engine"};
 }
-type InterruptedSubmission={operationId:string;installationId:string;releaseId:string;projectId:string;previousDeploymentId:string;startedAt:number;candidateId:string;componentGroup:string;restored?:boolean;staged?:boolean;notStarted?:boolean};
+type InterruptedSubmission={operationId:string;installationId:string;releaseId:string;projectId:string;previousDeploymentId:string;startedAt:number;candidateId:string;componentGroup:string;restored?:boolean;staged?:boolean;notStarted?:boolean;initialBase?:boolean};
+function interruptedInitialBase(install:any,local:any,claim:any,authority:any):InterruptedSubmission|null{
+ // Only a failed first installation with an exact pinned release and no
+ // previously successful runtime is eligible. A missing candidate is not proof.
+ const detail=local.detail,submission=detail?.baseSubmission,projectId=exact(install.vercel_project_id);
+ const startedAt=Date.parse(exact(submission?.startedAt));
+ const checksum=exact(authority.authorization?.checksum).toLowerCase();
+ if(local.action!=="deploy"||claim.kind!=="base_install"||!authority.authorized_at||authority.finished_at||authority.authorization?.initializationOnly===true||(authority.reported_phase&&authority.reported_phase!=="failed")||authority.authorization?.recoveryFence||JSON.stringify(authority.authorization?.executionComponents)!=='["base"]'||install.state!=="failed"||!install.database_initialized_at||install.production_url||install.last_deployment_at||install.metadata?.baseUpdater?.status==="installed"||exact(install.installation_id)!==claim.installationId||exact(install.release_id)!==claim.releaseId||!projectId||! /^[a-f0-9]{64}$/.test(checksum)||exact(install.release_sha256).toLowerCase()!==checksum)return null;
+ if(!["submitting","building"].includes(exact(detail.baseExecutionPhase))||submission?.operationId!==local.id||submission.installationId!==claim.installationId||submission.releaseId!==claim.releaseId||submission.projectId!==projectId||exact(submission.artifactSha256).toLowerCase()!==checksum||!Number.isFinite(startedAt)||Date.now()-startedAt<STALE_MS)return null;
+ const previousDeploymentId=exact(submission.previousDeploymentId),candidateId=exact(detail.baseCandidateDeploymentId),mirror=exact(install.vercel_deployment_id);
+ if(mirror!==previousDeploymentId&&(!candidateId||mirror!==candidateId))return null;
+ return {operationId:local.id,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId,componentGroup:"base",initialBase:true};
+}
 function combinedInterruptedSubmissions(install:any,operationId:string,local:any,claim:any,authority:any):InterruptedSubmission[]|null{
  if(local.action!=="update"||claim.kind!=="system_update"||!authority.authorized_at||authority.finished_at||(authority.reported_phase&&authority.reported_phase!=="failed")||local.detail?.updateDatabaseCompleted!==true||install.state!=="ready"||exact(install.installation_id)!==claim.installationId)return null;
  const scope=authority.authorization?.executionComponents;
@@ -99,14 +111,15 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const leaseStale=Date.now()-new Date(authority.heartbeat_at).getTime()>STALE_MS;
  const terminal=Boolean(authority.finished_at&&["completed","failed","reconciled"].includes(authority.outcome)&&authority.result?.providerSettled===true);
  const replayable=Boolean(committedUpdateForReplay(install,operationId,local,claim,authority));
+ const baseSubmission=interruptedInitialBase(install,local,claim,authority);
  const submission=interruptedUpdateSubmission(install,operationId,local,claim,authority);
  const combinedSubmissions=combinedInterruptedSubmissions(install,operationId,local,claim,authority);
  const lifecycle=completedLifecycleReceipt(local,claim,authority,response.lifecycleReceipt);
  const domainReplay=unreportedDomainRequest(install,local,claim,authority);
  const restorationPlan=manualRestorationPlan(install,local,claim,authority);
  const restorationAvailable=ACTIVE.includes(local.state)&&stale&&leaseStale&&Boolean(restorationPlan);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&!authority.authorization?.recoveryFence&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
- return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,submission,combinedSubmissions,restorationAvailable,restorationPlan};
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&!authority.authorization?.recoveryFence&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(baseSubmission)||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
+ return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,baseSubmission,submission,combinedSubmissions,restorationAvailable,restorationPlan};
 }
 const domainHost=(value:unknown)=>exact(value).trim().toLowerCase().replace(/^https:\/\//,"").replace(/\/$/,"");
 const validDomainHost=(value:string)=>value.length<=253&&/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
@@ -210,7 +223,7 @@ async function verifyInterruptedCandidate(install:any,submission:InterruptedSubm
   await verifyProductionDeployment(install,submission.projectId,submission.previousDeploymentId);
   return {projectId:submission.projectId,deploymentId:"",previousDeploymentId:submission.previousDeploymentId,providerState:"not_started",componentGroup:submission.componentGroup};
  }
- const matches=(candidate:any)=>exact(candidate?.projectId)===submission.projectId&&exact(candidate?.target)==="production"&&exact(candidate?.meta?.orbitfsOperationId)===submission.operationId&&exact(candidate?.meta?.orbitfsInstallationId)===submission.installationId&&exact(candidate?.meta?.orbitfsReleaseId)===submission.releaseId;
+ const matches=(candidate:any)=>exact(candidate?.projectId)===submission.projectId&&exact(candidate?.target)==="production"&&exact(candidate?.meta?.orbitfsOperationId)===submission.operationId&&exact(candidate?.meta?.orbitfsInstallationId)===submission.installationId&&exact(candidate?.meta?.orbitfsReleaseId)===submission.releaseId&&(!submission.initialBase||candidate?.meta?.orbitfsAction==="deploy");
  let candidateId=submission.candidateId;
  if(!candidateId){
   const query=new URLSearchParams({projectId:submission.projectId,limit:"100",since:String(Math.max(0,submission.startedAt-60_000))});
@@ -224,7 +237,14 @@ async function verifyInterruptedCandidate(install:any,submission:InterruptedSubm
  const candidate=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(candidateId));
  const providerState=exact(candidate?.readyState||candidate?.state).toUpperCase();
  if(exact(candidate?.id||candidate?.uid)!==candidateId||!matches(candidate)||!((submission.restored||submission.staged)?["READY","ERROR","CANCELED","CANCELLED"]:["ERROR","CANCELED","CANCELLED"]).includes(providerState))fail("PROVIDER_RECONCILIATION_REQUIRED","The exact candidate has not reached a confirmed failed terminal state. Ownership remains active.");
- await verifyProductionDeployment(install,submission.projectId,submission.previousDeploymentId);
+ if(submission.initialBase){
+  const project=await vercelApi(exact(install.auth_user_id),"/v9/projects/"+encodeURIComponent(submission.projectId));
+  if(exact(project?.id)!==submission.projectId||!project?.targets||typeof project.targets!=="object"||Array.isArray(project.targets)||project.targets.production!=null)fail("PROVIDER_RECONCILIATION_REQUIRED","The failed initial Base project has an unknown or existing production target.");
+  if(submission.previousDeploymentId){
+   const previous=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(submission.previousDeploymentId));
+   if(exact(previous?.id||previous?.uid)!==submission.previousDeploymentId||exact(previous?.projectId)!==submission.projectId||!["ERROR","CANCELED","CANCELLED"].includes(exact(previous?.readyState||previous?.state).toUpperCase()))fail("PROVIDER_RECONCILIATION_REQUIRED","The previous initial Base attempt is not a verified failed candidate.");
+  }
+ }else await verifyProductionDeployment(install,submission.projectId,submission.previousDeploymentId);
  return {projectId:submission.projectId,deploymentId:candidateId,previousDeploymentId:submission.previousDeploymentId,providerState,componentGroup:submission.componentGroup};
 }
 function completedUpdateTargets(install:any,operationId:string,local:any,claim:any,authority:any,receipt:any){
@@ -320,6 +340,11 @@ export async function reconcileOperation(install:any,operationId:string){
    await verifyCompletedLifecycle(install,local,claim,state.lifecycle);
    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"lifecycle_verified"},new Date(authority.heartbeat_at).toISOString());
    outcome="completed";
+  }else if(state.baseSubmission){
+   if(authority.reported_phase==="failed"&&(!receipt||receipt.phase!=="failed"||receipt.action!=="deploy"||exact(receipt.release_id)!==exact(claim.releaseId)))fail("PROVIDER_RECEIPT_REQUIRED","The authoritative failure receipt does not match this Base install.");
+   recoveredCandidate=await verifyInterruptedCandidate(install,state.baseSubmission);
+   await finishExecutionLease(lease,"failed",{providerSettled:true,providerState:"initial_base_candidate_failed",deploymentId:recoveredCandidate.deploymentId},new Date(authority.heartbeat_at).toISOString());
+   outcome="failed";
   }else if(state.combinedSubmissions&&!state.replayable){
    if(authority.reported_phase==="failed"&&(!receipt||receipt.phase!=="failed"||receipt.action!=="update"||exact(receipt.release_id)!==exact(claim.releaseId)))fail("PROVIDER_RECEIPT_REQUIRED","The authoritative failure receipt does not match the combined operation.");
    recoveredCandidates=[];
