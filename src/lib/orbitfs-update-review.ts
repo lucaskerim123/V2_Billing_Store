@@ -26,9 +26,9 @@ export function previewUpdateReview(release:any,snapshot:any,install:any,binding
  const issues:string[]=[];
  if(!inventoryReady)issues.push("Verify current installed provider inventory.");
  if(!targets.length||targets.some(key=>!components.includes(key as Component)))issues.push("The release has an unknown or missing component scope.");
- const minimumBase=String(manifest?.minimumBaseVersion||"").trim();
+ const minimumBase=String(Object.hasOwn(manifest||{},"operatorMinimumBaseVersion")?manifest.operatorMinimumBaseVersion||"":manifest?.minimumBaseVersion||"").trim();
  const minimum=compareOrbitReleaseVersions(install?.release_version,minimumBase);
- if(!minimumBase||minimum===null||minimum<0)issues.push("The installed Base baseline does not meet the approved minimum Base version.");
+ if(minimumBase&&(minimum===null||minimum<0))issues.push("The installed Base baseline does not meet the approved minimum Base version.");
  const requiredChannel=String(manifest?.baseCompatibilityChannel||manifest?.minimumBaseChannel||"").trim().toLowerCase();
  if(requiredChannel&&String(baseChannel||"").trim().toLowerCase()!==requiredChannel)issues.push("The installed Base baseline channel must be verified as "+requiredChannel+".");
  const observed=installedUpdateComponents(snapshot,install);
@@ -42,7 +42,7 @@ export function previewUpdateReview(release:any,snapshot:any,install:any,binding
   const state=!components.includes(component as Component)?"unknown":!inventoryReady?"unverified":!installed?.installed?"not_installed":!entitled?"not_licensed":comparison===null?"version_unverified":comparison<0?"downgrade":"eligible";
   return {component,installedVersion,targetVersion,state};
  });
- if(rows.some(row=>["unknown","unverified","version_unverified","downgrade"].includes(row.state)))issues.push("One or more targeted component versions or identities cannot be verified for a forward Update.");
+ for(const row of rows.filter(row=>["unknown","unverified","version_unverified","downgrade"].includes(row.state)))issues.push(updateComponentLabel(row.component)+": "+(row.state==="version_unverified"?"installed or target version evidence missing ("+(row.installedVersion||"unknown")+" → "+(row.targetVersion||"unknown")+").":row.state==="downgrade"?"forward downgrade blocked.":"provider identity not verified."));
  if(!rows.some(row=>row.state==="eligible"))issues.push("No verified installed and licensed component is eligible.");
  return {ready:issues.length===0,inventoryReady,minimumBase,requiredChannel,rows,issues};
 }

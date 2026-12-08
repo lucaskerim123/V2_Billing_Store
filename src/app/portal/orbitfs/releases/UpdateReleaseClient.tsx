@@ -621,7 +621,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
           const review=reviewFor(release);
           const minBase=review.minimumBase;
           const compatibleRelease=review.ready;
-          const selectable=!installed&&!older&&compatibleRelease&&inventoryReady;
+          const selectable=!installed&&!older;
           return <article key={rid} className={"orbitV5UpdateRelease "+(rid===selectedId?"selected":"")}>
             <div className="orbitV5UpdateReleaseMain">
               <div><p className="eyebrow">UPDATE · {release.channel||channel}</p><h3>{release.title||"OrbitFS Update"}</h3>
@@ -629,10 +629,10 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
                 {release.description&&<p className="orbitV5UpdateSummary">{release.description}</p>}
                 {Array.isArray(release.components)&&release.components.length>0&&<div className="orbitV5UpdateChips">{release.components.map(name=><span key={name}>{name}</span>)}</div>}
               </div>
-              <span className={"state "+(installed?"ready":selectable?"current":"waiting")}>{installed?"INSTALLED":older?"OLDER":!inventoryReady?"VERIFY INVENTORY":!compatibleRelease?"CHECK REQUIREMENTS":"PUBLISHED"}</span>
+              <span className={"state "+(installed?"ready":selectable&&compatibleRelease&&inventoryReady?"current":"waiting")}>{installed?"INSTALLED":older?"OLDER":!inventoryReady?"VERIFY INVENTORY":!compatibleRelease?"CHECK REQUIREMENTS":"PUBLISHED"}</span>
             </div>
             {minBase&&<small className="orbitV5UpdateMinBase">Minimum Base baseline: v{minBase}</small>}
-            {inventoryReady&&!compatibleRelease&&<p className="orbitV5UpdateHint">{review.issues.join(" ")}</p>}
+            {!compatibleRelease&&<p className="orbitV5UpdateHint">{review.issues.join(" ")}</p>}
             <div className="orbitV5UpdateReleaseActions">
               <div className="orbitV5UpdateReleaseDetails">
                 {release.description&&<details><summary>Full description</summary><p className="orbitV5UpdateNotes">{release.description}</p></details>}

@@ -1352,3 +1352,12 @@ test("provider status polling redacts failure observations and cannot overwrite 
  assert.match(failure,/if\(!data\)return loadInstallation/);
  assert.match(failure,/if\(install.state!=="failed"\|\|install.health_status!=="failed"\)await event/);
 });
+
+test("published Updates remain reviewable even when execution evidence is incomplete",()=>{
+ const ui=read("src/app/portal/orbitfs/releases/UpdateReleaseClient.tsx");
+ assert.match(ui,/const selectable=!installed&&!older;/);
+ assert.match(ui,/const canInstall=Boolean\(selected&&baseReady&&inventoryReady&&compatible/);
+ const review=read("src/lib/orbitfs-update-review.ts");
+ assert.match(review,/if\(minimumBase&&\(minimum===null\|\|minimum<0\)\)/);
+ assert.match(review,/installed or target version evidence missing/);
+});
