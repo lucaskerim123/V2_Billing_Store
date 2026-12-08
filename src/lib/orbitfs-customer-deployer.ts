@@ -1,4 +1,5 @@
 import {providerBuildObservation} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+import {runAcknowledgedUploads} from "@/lib/orbitfs-upload-progress.mjs";
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
 import {selectApplicableUpdateTargets} from "@/lib/orbitfs-update-targets.mjs";
@@ -100,7 +101,7 @@ function validateDeployableBaseFiles(files:Array<{file:string;data:string;sha256
   }
   baseVercelDeploymentFiles(files);
 }
-async function uploadVercelDeploymentFiles(userId:string,files:Array<{file:string;data:string;sha256:string;size:number}>){
+async function uploadVercelDeploymentFiles(userId:string,files:Array<{file:string;data:string;sha256:string;size:number}>,onProgress?:(acknowledged:number,total:number)=>Promise<void>){
   const {token,teamId}=await customerVercelCredentials(userId);
   const uploaded=new Array<{file:string;sha:string;size:number}>(files.length);
   const requestUrl=(path:string)=>{const url=new URL(path,"https://api.vercel.com");if(teamId)url.searchParams.set("teamId",String(teamId));return url.toString()};
@@ -122,20 +123,13 @@ async function uploadVercelDeploymentFiles(userId:string,files:Array<{file:strin
       });
     }
     if(!response.ok&&response.status!==409){
-      const detail=await response.text();
-      fail(`Vercel file upload failed for ${file.file} (${response.status}): ${detail}`,response.status>=500?502:response.status);
+      // Provider responses may contain private values; preserve the HTTP
+      // status without copying arbitrary response content into incident records.
+      fail(`Vercel file upload rejected (HTTP ${response.status})`,response.status>=500?502:response.status,"VERCEL_FILE_UPLOAD_FAILED");
     }
     uploaded[index]={file:file.file,sha:digest,size:bytes.length};
   };
-  let cursor=0;
-  const workers=Array.from({length:Math.min(6,files.length)},async()=>{
-    while(true){
-      const index=cursor++;
-      if(index>=files.length)return;
-      await uploadOne(files[index],index);
-    }
-  });
-  await Promise.all(workers);
+  await runAcknowledgedUploads(files.length,index=>uploadOne(files[index],index),onProgress);
   return uploaded;
 }
 
@@ -2048,9 +2042,11 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   if(requireExactDatabaseSchema&&packageDatabaseSchema&&installedDatabaseSchema&&packageDatabaseSchema!==installedDatabaseSchema)fail(`Base release ${release.version} explicitly requires database schema ${packageDatabaseSchema}, but this installation is initialized with schema ${installedDatabaseSchema}.`,409);
   const projectSettings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(parsed.pkg.projectSettings||{}),nodeVersion:"22.x"};
   const deploymentFiles=baseVercelDeploymentFiles(parsed.files);
-  await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,baseExecutionPhase:"uploading"});
+  await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,baseExecutionPhase:"uploading",uploadedFileCount:0});
   await event(install,"deployment.uploading","info",`Uploading ${deploymentFiles.length} verified Base application files to Vercel`,{action,releaseId:release.id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,databaseAssetsExcluded:parsed.files.length-deploymentFiles.length});
-  const uploadedFiles=await uploadVercelDeploymentFiles(String(install.auth_user_id),deploymentFiles);
+  const uploadedFiles=await uploadVercelDeploymentFiles(String(install.auth_user_id),deploymentFiles,async(acknowledged,total)=>{
+    await progress!("deploying",{baseExecutionPhase:"uploading",uploadedFileCount:acknowledged,fileCount:total});
+  });
   await progress!("deploying",{baseExecutionPhase:"uploaded",uploadedFileCount:uploadedFiles.length,fileCount:deploymentFiles.length});
   await event(install,"deployment.upload.completed","ok","Verified application files uploaded",{fileCount:uploadedFiles.length});
   const baseSubmission={operationId:baseLease!.operationId,installationId:String(install.installation_id),releaseId:String(release.id),projectId:String(install.vercel_project_id),previousDeploymentId:install.vercel_deployment_id||null,artifactSha256:parsed.artifactSha256,startedAt:new Date().toISOString()};

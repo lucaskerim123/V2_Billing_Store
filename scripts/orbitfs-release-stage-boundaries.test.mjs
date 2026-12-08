@@ -1282,3 +1282,24 @@ test("Base local commit uncertainty never sends a contradictory failed receipt",
  assert.match(base,/if\(baseCommitAttempted\).*completionReconciliationRequired:true/);
  assert.match(base,/id:baseLease!\.operationId/);
 });
+
+test("acknowledged upload progress is monotonic and ends at the actual count",async()=>{
+ const {runAcknowledgedUploads}=await import("../src/lib/orbitfs-upload-progress.mjs");
+ const completed=new Set(),reports=[];
+ const total=61;
+ const count=await runAcknowledgedUploads(total,async index=>{completed.add(index);},async(acknowledged,expected)=>{assert.equal(expected,total);assert.ok(acknowledged<=completed.size);assert.ok(!reports.length||acknowledged>reports.at(-1));reports.push(acknowledged);},{now:()=>0});
+ assert.equal(count,total);
+ assert.deepEqual(reports,[25,50,61]);
+});
+test("failed upload stops new calls and waits for in-flight provider calls before reporting failure",async()=>{
+ const {runAcknowledgedUploads}=await import("../src/lib/orbitfs-upload-progress.mjs");
+ let release;const pending=new Promise(resolve=>{release=resolve;});
+ const started=[];let settled=false;
+ const work=runAcknowledgedUploads(10,async index=>{started.push(index);if(index===0)throw Error("upload rejected");await pending;},undefined,{concurrency:2});
+ const rejected=assert.rejects(work,/upload rejected/).then(()=>{settled=true;});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(settled,false);
+ assert.deepEqual(started,[0,1]);
+ release();await rejected;
+ assert.deepEqual(started,[0,1]);
+});

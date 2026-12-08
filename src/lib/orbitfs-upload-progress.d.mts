@@ -1,0 +1,1 @@
+export function runAcknowledgedUploads(count:number,upload:(index:number)=>Promise<void>,onProgress?:((acknowledged:number,total:number)=>Promise<void>),options?:{concurrency?:number;now?:()=>number}):Promise<number>;
