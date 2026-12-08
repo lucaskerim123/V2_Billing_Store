@@ -3,7 +3,7 @@ import {licenseDb} from "@/lib/license-api";
 import {httpError,requireOrbitAdminManage} from "@/lib/orbitfs-deployment";
 
 const presentation=new Set(["title","description","changelog","customer_notes"]);
-const updateOnly=new Set(["internal_notes","severity","required","rollout"]);
+const updateOnly=new Set(["internal_notes","severity","required","rollout","operatorMinimumBaseVersion"]);
 
 export async function PATCH(req:Request){
   try{

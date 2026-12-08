@@ -1839,7 +1839,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     const installedBase=String(install.release_version||"").trim();
     if(!installedBase)fail("Deploy OrbitFS Base before applying an Update release",409,"BASE_INSTALLATION_REQUIRED");
     if(!install.vercel_project_id)fail("The existing OrbitFS Base Vercel project is unavailable for this Update",409,"BASE_PROJECT_NOT_FOUND");
-    const requiredBase=String(bundle.minimumBaseVersion||"").trim();
+    const artifactMinimum=String(bundle.minimumBaseVersion||"").trim();
+    const operatorMinimum=String(release.manifest?.operatorMinimumBaseVersion||"").trim();
+    const requiredBase=operatorMinimum&&(compareOrbitReleaseVersions(operatorMinimum,artifactMinimum)??-1)>=0?operatorMinimum:artifactMinimum;
     const baseComparison=requiredBase?compareOrbitReleaseVersions(installedBase,requiredBase):0;
     if(requiredBase&&(baseComparison===null||baseComparison<0))fail(`Update ${release.version} requires Base ${requiredBase} or newer; this installation is Base ${installedBase}.`,409,"BASE_VERSION_TOO_OLD");
 

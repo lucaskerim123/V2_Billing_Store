@@ -91,7 +91,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
   if(!selected)return;
   setBusy("edit");setMessage("");setPipelineError(null);
   try{
-   const r=await fetch("/api/admin/orbitfs/release-presentation",{method:"PATCH",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,title:draft.title,description:draft.description,changelog:draft.changelog,customer_notes:draft.customer_notes,internal_notes:draft.internal_notes,severity:draft.severity,required:draft.required,rollout:draft.rollout})});
+   const r=await fetch("/api/admin/orbitfs/release-presentation",{method:"PATCH",headers:{...(await auth()),"content-type":"application/json"},body:JSON.stringify({releaseId:selected.id,title:draft.title,description:draft.description,changelog:draft.changelog,customer_notes:draft.customer_notes,internal_notes:draft.internal_notes,severity:draft.severity,required:draft.required,rollout:draft.rollout,operatorMinimumBaseVersion:draft.minimum_version.trim()||null})});
    const j=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(j.error||"Could not update release");
    setEditing(false);setMessage("Update release details saved.");await load({preserveMessage:true});
@@ -340,7 +340,7 @@ export default function OrbitFSUpdateReleaseDeployer(){
      <label className="wide">Customer changelog<textarea rows={6} value={draft.changelog} onChange={e=>setDraft({...draft,changelog:e.target.value})}/><small className="muted">Customer-facing only. Editing this does not alter the validated artifact or technical changelog.</small></label>
      <label className="wide">Customer notes<textarea rows={4} value={draft.customer_notes} onChange={e=>setDraft({...draft,customer_notes:e.target.value})}/></label>
      <label className="wide">Internal final-review notes<textarea rows={3} value={draft.internal_notes} onChange={e=>setDraft({...draft,internal_notes:e.target.value})}/></label>
-     <label>Minimum Base (technical)<input readOnly value={draft.minimum_version}/></label>
+     <label>Minimum Base (optional)<input value={draft.minimum_version} placeholder="No additional minimum" onChange={event=>setDraft(current=>({...current,minimum_version:event.target.value}))}/></label>
      <label>Rollback version (technical)<input readOnly value={draft.rollback_version}/></label>
      <label className="orbitCheckLabel"><input type="checkbox" checked={draft.required} onChange={e=>setDraft({...draft,required:e.target.checked})}/> Required update</label>
     </div>
