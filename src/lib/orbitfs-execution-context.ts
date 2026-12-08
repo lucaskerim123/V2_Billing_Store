@@ -10,7 +10,7 @@ export type ExecutionLease={
  kind?:string;
  lifecycleAction?:string;
  authorizationAttempted?:boolean;
- // Explicitly false only for tracked System Update / rollback preflight.
+ // False means the tracked operation has not started customer infrastructure mutations.
  providerMutationAttempted?:boolean;
  persistMutationStart?:()=>Promise<void>;
  acquisitionAttempted:boolean;
@@ -29,7 +29,7 @@ export function withExecutionLease<T>(lease:ExecutionLease,run:()=>Promise<T>){r
 
 export async function markUpdateMutation(){
  const lease=currentExecutionLease();
- if(!lease?.acquired||!lease.authorized||lease.providerMutationAttempted===undefined)throw Object.assign(new Error("Update provider mutation requires exact tracked authority."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
+ if(!lease?.acquired||!lease.authorized||lease.providerMutationAttempted===undefined)throw Object.assign(new Error("Provider mutation requires exact tracked authority."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
  if(lease.providerMutationAttempted)return;
  lease.providerMutationAttempted=true;
  await lease.persistMutationStart?.();

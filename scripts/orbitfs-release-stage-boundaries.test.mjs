@@ -302,7 +302,7 @@ test("receipt replay refuses uncertain or mismatched committed metadata",async()
 
 test("preflight failures release only operations that have not started customer mutation",async()=>{
  const ledger=read("src/lib/orbitfs-base-operations.ts");
- assert.match(ledger,/providerMutationAttempted:action==="update"\|\|action==="update_rollback"\|\|action==="initialize"\?false:undefined/);
+ assert.match(ledger,/providerMutationAttempted:false/);
  assert.match(ledger,/lease\.acquired&&\(!lease\.authorized&&!lease\.authorizationAttempted\|\|lease\.providerMutationAttempted===false\)/);
  const source=read("src/lib/orbitfs-customer-deployer.ts");
  const update=source.slice(source.indexOf("let basePatchResult:any=null"),source.indexOf("const parsed=await readBasePackage(release);",source.indexOf("let basePatchResult:any=null")));
@@ -1318,4 +1318,15 @@ test("deployment settings are pinned to packaged application source and reject c
  const engine={...base,scripts:{build:"vite build"},dependencies:{},devDependencies:base.dependencies};
  assert.deepEqual(resolveDeploymentSettings(files(engine),settings,"engine"),settings);
  assert.throws(()=>resolveDeploymentSettings(files(engine),settings,"base"));
+});
+
+test("Base preflight never marks an existing installation failed before customer mutation",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const base=source.slice(source.indexOf("const baseLease=currentExecutionLease()"));
+ assert.ok(base.indexOf("await markUpdateMutation()")<base.indexOf("install=await ensureVercelProject(install)"));
+ assert.ok(base.indexOf("await markUpdateMutation()")<base.indexOf("await ensureStandardPanelProtection(install)"));
+ const failure=source.slice(source.indexOf("async function reportDeploymentFailure"),source.indexOf("export async function rollbackCustomerUpdate"));
+ assert.match(failure,/currentExecutionLease\(\)\?\.providerMutationAttempted===false/);
+ assert.match(failure,/last_error:message/);
+ assert.doesNotMatch(failure,/const message=errorMessage\(error,/);
 });

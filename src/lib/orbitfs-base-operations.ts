@@ -128,7 +128,7 @@ export async function runBaseLifecycleOperation(input:{
     throw created.error;
   }
   operation=created.data;
-  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,providerMutationAttempted:action==="update"||action==="update_rollback"||action==="initialize"?false:undefined,persistMutationStart:async()=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),providerMutationAttempted:true}});},persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),authorityClaim:identity}});}};
+  const lease:ExecutionLease={operationId:String(operation.id),installationId:String(install.installation_id),acquisitionAttempted:false,acquired:false,authorized:false,reported:false,notApplicable:false,providerMutationAttempted:false,persistMutationStart:async()=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),providerMutationAttempted:true}});},persistClaim:async identity=>{operation=await patchOperation(String(operation.id),{detail:{...(operation?.detail||{}),authorityClaim:identity}});}};
   let heartbeatInFlight=false;
   const heartbeat=setInterval(async()=>{
     if(heartbeatInFlight)return;
@@ -195,8 +195,9 @@ export async function runBaseLifecycleOperation(input:{
     });
     return {operation,installation,replayed:false};
   }catch(error:any){
-    const code=String(error?.code||"BASE_OPERATION_FAILED");
-    const detail=String(error?.message||"Base lifecycle operation failed.");
+    const safeIncident=createDeploymentIncident({operationId:String(operation.id),action,state:operation.state,error});
+    const detail=`${safeIncident.errorId}: ${safeIncident.title}. ${safeIncident.guidance}`;
+    const code=safeIncident.originalCode||"BASE_OPERATION_FAILED";
     let settled=!lease.acquisitionAttempted;
     const rejectedProjectCreate=action==="deploy"&&!install.vercel_project_id&&error?.providerProjectCreationRejected===true&&lease.kind==="base_install"&&lease.authorized;
     if(lease.acquired&&(!lease.authorized&&!lease.authorizationAttempted||lease.providerMutationAttempted===false)){

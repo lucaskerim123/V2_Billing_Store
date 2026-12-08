@@ -1,5 +1,5 @@
 import {resolveDeploymentSettings,deploymentSettingsMatch} from "@/lib/orbitfs-deployment-settings.mjs";
-import {providerBuildObservation} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+import {providerBuildObservation,createDeploymentIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 import {runAcknowledgedUploads} from "@/lib/orbitfs-upload-progress.mjs";
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {compareOrbitReleaseVersions} from "@/lib/orbitfs-version";
@@ -1562,13 +1562,15 @@ async function runBaseUpdateDeployment(install:any,release:any,requestedChannel:
 }
 
 async function reportDeploymentFailure(install:any,input:{action:DeployAction;releaseId:string;licenseId:string;channel:string;productVersion?:string},error:unknown){
-  const message=errorMessage(error,"Deployment failed");
+  const lease=currentExecutionLease();
+  const incident=createDeploymentIncident({operationId:lease?.operationId,action:input.action,state:lease?.stage,error});
+  const message=`${incident.errorId}: ${incident.title}. ${incident.guidance}`;
   await Promise.allSettled([
-    masterExecuteDeployment({action:input.action,phase:"failed",releaseId:input.releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:input.licenseId,channel:input.channel,productVersion:input.productVersion,previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null,error:message,errorCode:(error as any)?.code,httpStatus:(error as any)?.status}),
+    masterExecuteDeployment({action:input.action,phase:"failed",releaseId:input.releaseId,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:input.licenseId,channel:input.channel,productVersion:input.productVersion,previousVersion:install.release_version||null,projectId:install.vercel_project_id||null,projectName:install.vercel_project_name||null,error:errorMessage(error,"Deployment failed"),errorCode:incident.originalCode,httpStatus:incident.httpStatus}),
     // Update execution is separate from Base installation health. A rejected
     // or failed Update must never overwrite an otherwise valid Base install
     // as failed; Update state is reported through deployment authority + events.
-    ...(input.action==="update"?[]:[
+    ...(input.action==="update"||currentExecutionLease()?.providerMutationAttempted===false?[]:[
       licenseDb().from("orbitfs_installations").update({state:"failed",last_error:message}).eq("id",install.id)
     ]),
     event(install,input.action==="base_update"?"base.update.failed":input.action==="update"?"update.failed":input.action==="rollback"?"deployment.rollback.failed":"deployment.failed","error",message,{action:input.action,releaseId:input.releaseId})
@@ -2021,6 +2023,11 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   if(String(deploymentAuthorization?.release?.artifactSha256||"").toLowerCase()!==parsed.artifactSha256.toLowerCase())fail("The Base artifact differs from the exact authorized release checksum",409,"BASE_AUTHORITY_CHECKSUM_MISMATCH");
   const baseLease=currentExecutionLease();
   if(!baseLease?.acquired||!baseLease.authorized||!progress)fail("Base execution requires a tracked authoritative operation and checkpoint writer",409,"OPERATION_CONTEXT_REQUIRED");
+  // Fence all Base provider mutations, including project protection and configuration.
+  const projectSettings=resolveDeploymentSettings(parsed.files,parsed.pkg.projectSettings,"base");
+  const expectedDatabaseSchema=String(parsed.pkg.databaseSchemaVersion||parsed.pkg.releaseInfo?.databaseSchemaVersion||release.manifest?.databaseSchemaVersion||"").trim();
+  if(action!=="redeploy"&&(release?.manifest?.compatibility?.databaseSchema?.required===true||release?.manifest?.requireDatabaseSchemaMatch===true)&&expectedDatabaseSchema&&String(install.schema_version||"").trim()!==expectedDatabaseSchema)fail("The initialized database does not match the required Base schema.",409,"BASE_DATABASE_SCHEMA_MISMATCH");
+  await markUpdateMutation();
   // Record the checkpoint before the sole, explicitly guarded project creation.
   if(action==="deploy"&&!install.vercel_project_id)await progress!("deploying",{baseExecutionPhase:"project_creating"});
   if(action==="deploy"&&!install.vercel_project_id)install=await ensureVercelProject(install);
@@ -2046,7 +2053,6 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   const installedDatabaseSchema=String(deploymentInstall.schema_version||"").trim();
   const requireExactDatabaseSchema=release?.manifest?.compatibility?.databaseSchema?.required===true||release?.manifest?.requireDatabaseSchemaMatch===true;
   if(requireExactDatabaseSchema&&packageDatabaseSchema&&installedDatabaseSchema&&packageDatabaseSchema!==installedDatabaseSchema)fail(`Base release ${release.version} explicitly requires database schema ${packageDatabaseSchema}, but this installation is initialized with schema ${installedDatabaseSchema}.`,409);
-  const projectSettings=resolveDeploymentSettings(parsed.files,parsed.pkg.projectSettings,"base");
   const deploymentFiles=baseVercelDeploymentFiles(parsed.files);
   await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,baseExecutionPhase:"uploading",uploadedFileCount:0});
   await event(install,"deployment.uploading","info",`Uploading ${deploymentFiles.length} verified Base application files to Vercel`,{action,releaseId:release.id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,databaseAssetsExcluded:parsed.files.length-deploymentFiles.length});
