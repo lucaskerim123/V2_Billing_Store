@@ -1752,6 +1752,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     throw error;
   }
   if(action!=="base_update")await progress?.("validated",{releaseId:String(release.id),releaseVersion:String(release.version),projectId:install.vercel_project_id||null});
+  let baseCommitAttempted=false;
   try{
   if(action==="base_update")return await runBaseUpdateDeployment(install,release,requestedChannel,authorityLicenseId,progress);
   if(action==="update"){
@@ -2081,9 +2082,10 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   // storage preparation, licence activation, Owner creation, workspace creation and
   // runtime installation registration all happen inside the installed Base setup flow.
   const completedAt=new Date().toISOString();
-  const patch={release_channel:requestedChannel,vercel_deployment_id:deploymentId,deployment_url:deploymentUrl,production_url:productionUrl,health_status:"unknown",release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,release_source_commit:parsed.pkg.sourceCommit||release.sourceCommit||null,previous_release_version:previousVersion,last_deployment_at:completedAt,last_error:null,state:"ready",metadata:{...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),baseUpdater:{installationId:String(install.installation_id),baseProjectId:String(install.vercel_project_id||""),status:"installed",registeredAt:completedAt,releaseId:String(release.id),baseVersion:String(release.version),patchChain:[]}},...(action==="redeploy"&&packageDatabaseSchema?{schema_version:packageDatabaseSchema}: {})};
+  const patch={release_channel:requestedChannel,vercel_deployment_id:deploymentId,deployment_url:deploymentUrl,production_url:productionUrl,health_status:"unknown",release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,release_source_commit:parsed.pkg.sourceCommit||release.sourceCommit||null,previous_release_version:previousVersion,last_deployment_at:completedAt,last_error:null,state:"ready",metadata:{...(install.metadata&&typeof install.metadata==="object"?install.metadata:{}),baseUpdater:{installationId:String(install.installation_id),baseProjectId:String(install.vercel_project_id||""),status:"installed",registeredAt:completedAt,releaseId:String(release.id),baseVersion:String(release.version),patchChain:[],receiptRecoveryVersion:1,operationId:baseLease!.operationId,deploymentId,action,previousVersion,artifactSha256:parsed.artifactSha256}},...(action==="redeploy"&&packageDatabaseSchema?{schema_version:packageDatabaseSchema}: {})};
+  baseCommitAttempted=true;
   const {data,error}=await licenseDb().from("orbitfs_installations").update(patch).eq("id",install.id).select().single();if(error)throw error;
-  const history=await licenseDb().from("orbitfs_installation_releases").insert({installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:parsed.pkg.sourceCommit||release.sourceCommit||null,vercel_deployment_id:deploymentId,deployment_url:deploymentUrl,action,status:"ready",ready_at:completedAt});
+  const history=await licenseDb().from("orbitfs_installation_releases").insert({id:baseLease!.operationId,installation_id:install.id,auth_user_id:install.auth_user_id,release_version:String(release.version),release_id:String(release.id),release_sha256:parsed.artifactSha256,source_commit:parsed.pkg.sourceCommit||release.sourceCommit||null,vercel_deployment_id:deploymentId,deployment_url:deploymentUrl,action,status:"ready",ready_at:completedAt});
   if(history.error)throw history.error;
   const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
   const customer=customerResult.data||null;
@@ -2092,6 +2094,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   await progress!("verifying",{baseExecutionPhase:"receipt_recorded"});
   await event(data,action==="rollback"?"deployment.rollback.completed":"deployment.completed","ok",action==="rollback"?`Base rollback restored ${release.version} as fresh deployment ${deploymentId}`:`Vercel deployment ${deploymentId} is ready`,{action,releaseId:release.id,version:release.version,deploymentId,reason:rollbackReason||undefined,databaseMigrations:redeployMigrations});return data;
   }catch(error:any){
+    // Once the mirror commit may have succeeded, a failed receipt would
+    // contradict a successfully installed Base. Reconcile the exact commit.
+    if(baseCommitAttempted)throw Object.assign(error instanceof Error?error:new Error("Base completion receipt requires reconciliation"),{completionReconciliationRequired:true});
     if(error?.orbitfsFailureReported===true||error?.completionReconciliationRequired===true)throw error;
     await reportDeploymentFailure(install,{action,releaseId:String(release.id),licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version)},error);
     throw error;

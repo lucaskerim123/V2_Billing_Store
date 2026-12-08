@@ -1236,3 +1236,49 @@ test("lost initial Base submission response reconciles a unique exact failed can
  assert.equal(f.finished[0][2].deploymentId,"dpl_candidate");
  assert.ok(f.reads.some(path=>path.startsWith("/v6/deployments?")));
 });
+
+
+function committedBaseRecoveryFixture(change){
+ return initialBaseRecoveryFixture(x=>{
+  const {install,authority,local,production,providerDeployments}=x;
+  const deploymentId=install.vercel_deployment_id;
+  authority.reported_phase=null;
+  Object.assign(install,{state:"ready",production_url:"https://base.example.test",last_deployment_at:local.heartbeat_at,release_channel:"stable",release_source_commit:"abc"});
+  install.metadata.baseUpdater={receiptRecoveryVersion:1,status:"installed",operationId:local.id,action:"deploy",installationId:install.installation_id,releaseId:install.release_id,artifactSha256:install.release_sha256,baseProjectId:install.vercel_project_id,deploymentId,baseVersion:install.release_version,registeredAt:install.last_deployment_at,previousVersion:null};
+  local.detail.baseExecutionPhase="registered";
+  providerDeployments[deploymentId].readyState="READY";
+  production.prj_base=deploymentId;
+  change?.(x);
+ });
+}
+test("committed Base receipt can be replayed without another deployment or duplicate history",async()=>{
+ const f=committedBaseRecoveryFixture();
+ const result=await f.run();
+ assert.equal(result.operation.state,"completed");
+ assert.equal(f.historyWrites.length,1);
+ assert.equal(f.historyWrites[0].id,"11111111-1111-4111-8111-111111111111");
+ assert.equal(f.reports.length,1);
+ assert.equal(f.reports[0].action,"deploy");
+ assert.equal(f.reports[0].deploymentId,"dpl_candidate");
+ assert.equal(f.finished.length,1);
+});
+test("committed Base receipt replay refuses changed production and mismatched candidate identity",async()=>{
+ for(const change of [
+  x=>{x.production.prj_base="other";},
+  x=>{x.providerDeployments.dpl_candidate.meta.orbitfsAction="redeploy";},
+  x=>{x.install.metadata.baseUpdater.operationId="other";},
+  x=>{x.setHistory({id:"wrong"});}
+ ]){
+  const f=committedBaseRecoveryFixture(change);
+  await assert.rejects(f.run(),e=>["PROVIDER_RECONCILIATION_REQUIRED","PROVIDER_RECEIPT_REQUIRED"].includes(e.code));
+  assert.equal(f.finished.length,0);
+  assert.equal(f.reports.length,0);
+ }
+});
+test("Base local commit uncertainty never sends a contradictory failed receipt",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const base=source.slice(source.indexOf("const baseLease=currentExecutionLease()"));
+ assert.ok(base.indexOf("baseCommitAttempted=true")<base.indexOf('.from("orbitfs_installations").update(patch)'));
+ assert.match(base,/if\(baseCommitAttempted\).*completionReconciliationRequired:true/);
+ assert.match(base,/id:baseLease!\.operationId/);
+});

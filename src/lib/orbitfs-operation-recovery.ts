@@ -40,6 +40,12 @@ function interruptedUpdateSubmission(install:any,operationId:string,local:any,cl
  return {operationId,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId:exact(detail[base?"basePatchDeploymentId":"engineDeploymentId"]),componentGroup:base?"base":"engine"};
 }
 type InterruptedSubmission={operationId:string;installationId:string;releaseId:string;projectId:string;previousDeploymentId:string;startedAt:number;candidateId:string;componentGroup:string;restored?:boolean;staged?:boolean;notStarted?:boolean;initialBase?:boolean};
+function committedBaseForReplay(install:any,local:any,claim:any,authority:any){
+ const saved=install.metadata?.baseUpdater,submission=local.detail?.baseSubmission;
+ const checksum=exact(authority.authorization?.checksum).toLowerCase();
+ if(!["deploy","redeploy","rollback"].includes(local.action)||claim.kind!==(local.action==="deploy"?"base_install":"base_recovery")||!authority.authorized_at||authority.reported_phase||authority.finished_at||authority.authorization?.recoveryFence||authority.authorization?.initializationOnly===true||JSON.stringify(authority.authorization?.executionComponents)!=='["base"]'||install.state!=="ready"||saved?.receiptRecoveryVersion!==1||saved.status!=="installed"||saved.operationId!==local.id||saved.action!==local.action||saved.installationId!==claim.installationId||exact(install.installation_id)!==claim.installationId||saved.releaseId!==claim.releaseId||exact(install.release_id)!==claim.releaseId||! /^[a-f0-9]{64}$/.test(checksum)||exact(saved.artifactSha256).toLowerCase()!==checksum||exact(install.release_sha256).toLowerCase()!==checksum||!install.vercel_project_id||saved.baseProjectId!==install.vercel_project_id||!install.vercel_deployment_id||saved.deploymentId!==install.vercel_deployment_id||submission?.operationId!==local.id||submission.installationId!==claim.installationId||submission.releaseId!==claim.releaseId||submission.projectId!==saved.baseProjectId||exact(submission.artifactSha256).toLowerCase()!==checksum||local.detail?.baseCandidateDeploymentId!==saved.deploymentId||!["registered","recording_receipt","receipt_recorded"].includes(local.detail?.baseExecutionPhase)||!install.production_url||!install.deployment_url||!install.release_version||saved.baseVersion!==install.release_version||!install.release_channel||!Number.isFinite(Date.parse(saved.registeredAt))||Date.parse(saved.registeredAt)!==Date.parse(install.last_deployment_at))return null;
+ return saved;
+}
 function interruptedInitialBase(install:any,local:any,claim:any,authority:any):InterruptedSubmission|null{
  // Only a failed first installation with an exact pinned release and no
  // previously successful runtime is eligible. A missing candidate is not proof.
@@ -112,14 +118,15 @@ export async function inspectOperationRecovery(install:any,operationId:string){
  const terminal=Boolean(authority.finished_at&&["completed","failed","reconciled"].includes(authority.outcome)&&authority.result?.providerSettled===true);
  const replayable=Boolean(committedUpdateForReplay(install,operationId,local,claim,authority));
  const baseSubmission=interruptedInitialBase(install,local,claim,authority);
+ const baseReplay=Boolean(committedBaseForReplay(install,local,claim,authority));
  const submission=interruptedUpdateSubmission(install,operationId,local,claim,authority);
  const combinedSubmissions=combinedInterruptedSubmissions(install,operationId,local,claim,authority);
  const lifecycle=completedLifecycleReceipt(local,claim,authority,response.lifecycleReceipt);
  const domainReplay=unreportedDomainRequest(install,local,claim,authority);
  const restorationPlan=manualRestorationPlan(install,local,claim,authority);
  const restorationAvailable=ACTIVE.includes(local.state)&&stale&&leaseStale&&Boolean(restorationPlan);
- const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&!authority.authorization?.recoveryFence&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||Boolean(baseSubmission)||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
- return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,baseSubmission,submission,combinedSubmissions,restorationAvailable,restorationPlan};
+ const recoverable=ACTIVE.includes(local.state)&&stale&&(terminal||(leaseStale&&!authority.authorization?.recoveryFence&&(!authority.authorized_at||authority.reported_phase==="completed"&&COMPLETED_RELEASE_ACTIONS.includes(local.action)||replayable||baseReplay||Boolean(baseSubmission)||Boolean(submission)||Boolean(combinedSubmissions)||Boolean(lifecycle)||Boolean(domainReplay))));
+ return {local,claim,authority,receipt:response.receipt,lifecycle,domainReplay,stale,leaseStale,terminal,recoverable,replayable,baseReplay,baseSubmission,submission,combinedSubmissions,restorationAvailable,restorationPlan};
 }
 const domainHost=(value:unknown)=>exact(value).trim().toLowerCase().replace(/^https:\/\//,"").replace(/\/$/,"");
 const validDomainHost=(value:string)=>value.length<=253&&/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
@@ -317,6 +324,22 @@ async function replayCommittedUpdate(install:any,operationId:string,local:any,cl
  await withExecutionLease(lease,()=>masterExecuteDeployment(input));
  return receipt;
 }
+async function replayCommittedBase(install:any,local:any,claim:any,authority:any,lease:ExecutionLease){
+ const saved=committedBaseForReplay(install,local,claim,authority);
+ if(!saved)fail("PROVIDER_RECEIPT_REQUIRED","The committed Base receipt identity is incomplete.");
+ const projectId=saved.baseProjectId,deploymentId=saved.deploymentId;
+ await verifyProductionDeployment(install,projectId,deploymentId);
+ const candidate=await vercelApi(exact(install.auth_user_id),"/v13/deployments/"+encodeURIComponent(deploymentId));
+ if(exact(candidate?.id||candidate?.uid)!==deploymentId||exact(candidate?.projectId)!==projectId||exact(candidate?.target)!=="production"||exact(candidate?.readyState||candidate?.state).toUpperCase()!=="READY"||candidate?.meta?.orbitfsOperationId!==local.id||candidate?.meta?.orbitfsInstallationId!==claim.installationId||candidate?.meta?.orbitfsReleaseId!==claim.releaseId||candidate?.meta?.orbitfsAction!==local.action)fail("PROVIDER_RECEIPT_REQUIRED","The committed Base candidate is not from this operation.");
+ const history={id:local.id,installation_id:install.id,auth_user_id:install.auth_user_id,release_version:install.release_version,release_id:claim.releaseId,release_sha256:install.release_sha256,source_commit:install.release_source_commit||null,vercel_deployment_id:deploymentId,deployment_url:install.deployment_url,action:local.action,status:"ready",ready_at:new Date(saved.registeredAt).toISOString()};
+ const written=await licenseDb().from("orbitfs_installation_releases").upsert(history,{onConflict:"id",ignoreDuplicates:true});
+ if(written.error)throw written.error;
+ const {data:record,error}=await licenseDb().from("orbitfs_installation_releases").select("*").eq("id",local.id).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).maybeSingle();
+ if(error)throw error;
+ if(!record||Object.entries(history).some(([key,value])=>key==="ready_at"?Date.parse(record[key])!==Date.parse(String(value)):exact(record[key])!==exact(value)))fail("PROVIDER_RECEIPT_REQUIRED","The Base operation history differs from the committed deployment.");
+ await withExecutionLease(lease,()=>masterExecuteDeployment({action:local.action,phase:"completed",releaseId:claim.releaseId,installationId:claim.installationId,userRef:install.auth_user_id,licenseId:claim.licenseId,channel:install.release_channel,productVersion:install.release_version,previousVersion:saved.previousVersion||null,deploymentId,deploymentUrl:install.deployment_url,projectId,projectName:install.vercel_project_name}));
+ return deploymentId;
+}
 export async function reconcileOperation(install:any,operationId:string){
  const state=await inspectOperationRecovery(install,operationId);
  const {local,claim,authority,receipt}=state;
@@ -339,6 +362,10 @@ export async function reconcileOperation(install:any,operationId:string){
   }else if(state.lifecycle){
    await verifyCompletedLifecycle(install,local,claim,state.lifecycle);
    await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"lifecycle_verified"},new Date(authority.heartbeat_at).toISOString());
+   outcome="completed";
+  }else if(state.baseReplay){
+   const deploymentId=await replayCommittedBase(install,local,claim,authority,lease);
+   await finishExecutionLease(lease,"completed",{providerSettled:true,providerState:"READY",deploymentId});
    outcome="completed";
   }else if(state.baseSubmission){
    if(authority.reported_phase==="failed"&&(!receipt||receipt.phase!=="failed"||receipt.action!=="deploy"||exact(receipt.release_id)!==exact(claim.releaseId)))fail("PROVIDER_RECEIPT_REQUIRED","The authoritative failure receipt does not match this Base install.");
