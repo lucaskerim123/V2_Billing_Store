@@ -1342,3 +1342,13 @@ test("admin diagnostics are read-only and bound to the selected installation and
  const registry=read("src/app/api/admin/orbitfs/installations/route.ts");
  assert.doesNotMatch(registry,/last_error:local\??\.last_error\|\|null/);
 });
+
+test("provider status polling redacts failure observations and cannot overwrite a newer installation",()=>{
+ const source=read("src/lib/orbitfs-deployment.ts");
+ const failure=source.slice(source.indexOf('if(["ERROR","CANCELED","CANCELLED"].includes(state)){',source.indexOf("export async function syncDeployment")),source.indexOf('if(state!=="READY")return install;',source.indexOf("export async function syncDeployment")));
+ assert.doesNotMatch(failure,/result\?\.errorMessage|result\?\.error\?\.message/);
+ assert.match(failure,/\.eq\("updated_at",install.updated_at\)/);
+ assert.match(failure,/\.eq\("vercel_deployment_id",install.vercel_deployment_id\)/);
+ assert.match(failure,/if\(!data\)return loadInstallation/);
+ assert.match(failure,/if\(install.state!=="failed"\|\|install.health_status!=="failed"\)await event/);
+});

@@ -1164,10 +1164,16 @@ export async function syncDeployment(install:any){
   const state=String(result?.readyState||result?.state||"").toUpperCase();
   if(String(result?.id||result?.uid||"")!==String(install.vercel_deployment_id)||String(result?.projectId||"")!==String(install.vercel_project_id||""))throw Object.assign(new Error("Registered Base provider identity could not be verified."),{status:409,code:"BASE_INVENTORY_UNVERIFIED"});
   if(["ERROR","CANCELED","CANCELLED"].includes(state)){
-    const msg=String(result?.error?.message||result?.errorMessage||result?.error?.code||result?.error||`Vercel deployment ${state.toLowerCase()}`);
-    await licenseDb().from("orbitfs_installations").update({state:"failed",health_status:"failed",last_error:msg,last_health_at:new Date().toISOString()}).eq("id",install.id);
-    await event(install,"panel.failed","error",msg);
-    return {...install,state:"failed",health_status:"failed",last_error:msg};
+    const msg="Vercel deployment ended in "+state+". Open the matching deployment operation for diagnostics.";
+    if(install.state==="failed"&&install.health_status==="failed"&&install.last_error===msg)return install;
+    // Status polling is an observation, not a deployment receipt. Never let a
+    // stale response overwrite a newer installation or duplicate failure events.
+    const {data,error}=await licenseDb().from("orbitfs_installations").update({state:"failed",health_status:"failed",last_error:msg,last_health_at:new Date().toISOString(),updated_at:new Date().toISOString()})
+      .eq("id",install.id).eq("auth_user_id",install.auth_user_id).eq("vercel_project_id",install.vercel_project_id).eq("vercel_deployment_id",install.vercel_deployment_id).eq("updated_at",install.updated_at).select().maybeSingle();
+    if(error)throw error;
+    if(!data)return loadInstallation(String(install.id),String(install.auth_user_id));
+    if(install.state!=="failed"||install.health_status!=="failed")await event(data,"panel.failed","error",msg,{projectId:install.vercel_project_id,deploymentId:install.vercel_deployment_id,providerState:state});
+    return data;
   }
   if(state!=="READY")return install;
   const project=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}`);
