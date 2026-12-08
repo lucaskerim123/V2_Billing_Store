@@ -1330,3 +1330,15 @@ test("Base preflight never marks an existing installation failed before customer
  assert.match(failure,/last_error:message/);
  assert.doesNotMatch(failure,/const message=errorMessage\(error,/);
 });
+
+test("admin diagnostics are read-only and bound to the selected installation and licence",()=>{
+ const route=read("src/app/api/admin/orbitfs/installations/diagnostics/route.ts");
+ assert.match(route,/await requireOrbitAdmin\(req\)/);
+ assert.match(route,/\.eq\("license_id",licenseId\)/);
+ assert.match(route,/\.eq\("detail->authorityClaim->>licenseId",licenseId\)/);
+ assert.match(route,/\.eq\("detail->authorityClaim->>installationId",install.installation_id\)/);
+ assert.match(route,/deploymentProgress\(row,events.slice\(0,200\)\)/);
+ assert.doesNotMatch(route,/export async function POST|\.update\(|\.delete\(|\.insert\(/);
+ const registry=read("src/app/api/admin/orbitfs/installations/route.ts");
+ assert.doesNotMatch(registry,/last_error:local\??\.last_error\|\|null/);
+});

@@ -5,6 +5,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {createClient} from "@/lib/supabase";
 import {usePermissions} from "@/lib/usePermissions";
 import V6ConfirmDialog from "@/components/V6ConfirmDialog";
+import InstallationDiagnostics from "@/components/InstallationDiagnostics";
 
 type Installation=any;
 type RegistryScope="current"|"released";
@@ -267,6 +268,7 @@ export default function InstallationsPage(){
               </section>
             </div>
 
+            {scope==="current"&&item.local_id&&item.license_id&&<InstallationDiagnostics key={registryKey(item)} installationId={item.local_id} licenseId={item.license_id}/>}
             <section className="orbitReferenceSection orbitInstallationAuthority">
               <div className="orbitReferenceSectionHead"><div><b>Deployment authority</b><small>Lock state is written to and enforced by License Manager during deployment authorization.</small></div><span className={"orbitMiniState "+(locked?"suspended":"live")}>{locked?"Locked":"Unlocked"}</span></div>
               <div className="orbitInstallationAuthorityGrid">

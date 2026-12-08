@@ -100,7 +100,7 @@ export async function GET(req:Request){
           last_health_at:local?.last_health_at||null,
           last_operation:remote.last_operation||null,
           deployment_count:remote.deployment_count??null,
-          last_error:local?.last_error||null,
+          last_error:local?.last_error?"A deployment error is recorded. Open operation diagnostics.":null,
           schema_version:local?.schema_version||null,
         },
         projects:{
@@ -171,7 +171,7 @@ export async function GET(req:Request){
           last_health_at:local.last_health_at||null,
           last_operation:null,
           deployment_count:null,
-          last_error:local.last_error||null,
+          last_error:local.last_error?"A deployment error is recorded. Open operation diagnostics.":null,
           schema_version:local.schema_version||null,
         },
         projects:{
