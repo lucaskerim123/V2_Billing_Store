@@ -1079,6 +1079,7 @@ test("progress route scopes both operation and events to authenticated installat
  assert.match(route,/\.eq\("id",operationId\)\.eq\("installation_id",install\.id\)\.eq\("auth_user_id",user\.id\)/);
  assert.match(route,/\.eq\("detail->>operationId",operationId\)/);
  assert.match(route,/deploymentProgress\(operation,rows\.slice\(0,200\)\)/);
+ assert.match(route,/verifiedAuthorityIncident\(operation,remote\)/);
  assert.doesNotMatch(route,/\.insert\(|\.update\(|\.delete\(|claimExecutionLease|vercelApi\(/);
  const ledger=read("src/lib/orbitfs-base-operations.ts");
  assert.match(ledger,/incident=createDeploymentIncident/);
@@ -1174,4 +1175,18 @@ test("failed Vercel build retains provider code without embedding raw log or err
  const master=read("src/lib/master-api.ts");
  assert.match(master,/const \{error:rawError,errorCode,httpStatus,\.\.\.receiptInput\}=input/);
  assert.match(master,/JSON\.stringify\(\{\.\.\.receiptInput,phase/);
+});
+
+
+test("authority incident projection rejects unrelated receipts and retains local lock",async()=>{
+ const {verifiedAuthorityIncident}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const checksum="a".repeat(64);
+ const row={id:"op-one",action:"deploy",state:"deploying",error_code:"OPERATION_RECONCILIATION_REQUIRED",detail:{authorityClaim:{operationId:"op-one",installationId:"install-one",licenseId:"license-one",releaseId:"release-one",kind:"base_install"}}};
+ const remote={ok:true,operation:{operation_id:"op-one",installation_id:"install-one",license_id:"license-one",operation_kind:"base_install",release_id:"release-one",reported_phase:"failed",authorization:{checksum}},receipt:{phase:"failed",release_id:"release-one",incident:{version:1,authority:"license-manager",incidentId:"op-one",operationId:"op-one",installationId:"install-one",releaseId:"release-one",artifactSha256:checksum,errorId:"OFS-4101",originalCode:"BUILD_UTILS_SPAWN_1",title:"Provider build failed",guidance:"Review build",recoveryState:"review_required",secret:"private"}}};
+ const incident=verifiedAuthorityIncident(row,remote);
+ assert.equal(incident.authority,"license-manager");
+ assert.equal(incident.recoveryState,"reconciliation_required");
+ assert.doesNotMatch(JSON.stringify(incident),/private/);
+ assert.equal(verifiedAuthorityIncident(row,{...remote,operation:{...remote.operation,license_id:"other"}}),null);
+ assert.equal(verifiedAuthorityIncident(row,{...remote,receipt:{...remote.receipt,incident:{...remote.receipt.incident,artifactSha256:"b".repeat(64)}}}),null);
 });

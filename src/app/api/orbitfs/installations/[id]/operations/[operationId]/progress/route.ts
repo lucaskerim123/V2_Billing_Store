@@ -1,6 +1,7 @@
 import {httpError,loadInstallation,requireOrbitUser} from "@/lib/orbitfs-deployment";
 import {licenseDb} from "@/lib/license-api";
-import {deploymentProgress} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+import {deploymentProgress,verifiedAuthorityIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+import {masterRequest} from "@/lib/master-api";
 
 /** Read-only operation-specific telemetry. No provider mutations or authority decisions. */
 export async function GET(req:Request,{params}:{params:Promise<{id:string;operationId:string}>}){
@@ -22,7 +23,18 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string;operat
       .order("created_at",{ascending:false}).order("id",{ascending:false}).limit(201);
     if(events.error)throw events.error;
     const rows=events.data||[];
-    return Response.json({...deploymentProgress(operation,rows.slice(0,200)),historyTruncated:rows.length>200},{headers:{"cache-control":"no-store"}});
+    const feed=deploymentProgress(operation,rows.slice(0,200));
+    // Failure receipt is read via the authenticated server integration only.
+    // An unavailable authority must not hide the last locally recorded incident.
+    const claim=operation.detail?.authorityClaim;
+    if(feed.incident&&claim?.operationId===operationId&&claim.installationId===install.installation_id&&claim.licenseId){
+      try{
+        const remote=await masterRequest("/api/v1/installations/operations?"+new URLSearchParams({installation_id:claim.installationId,license_id:claim.licenseId,operation_id:operationId}).toString(),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(4000)},"deployer");
+        const authoritative=verifiedAuthorityIncident(operation,remote);
+        if(authoritative)feed.incident=authoritative;
+      }catch{/* Local diagnostic remains a projection, not authority. */}
+    }
+    return Response.json({...feed,historyTruncated:rows.length>200},{headers:{"cache-control":"no-store"}});
   }catch(error){
     // Database/provider internals are not public diagnostic data.
     const status=Number((error as any)?.status)||500;

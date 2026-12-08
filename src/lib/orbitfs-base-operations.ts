@@ -139,6 +139,7 @@ export async function runBaseLifecycleOperation(input:{
   },15000);
   try{
     operation=await patchOperation(String(operation.id),{state:"authorising"});
+    lease.stage="authorising";
     const freshInstall=await currentInstallation(String(install.id));
     if(action==="initialize"&&(freshInstall.supabase_project_ref!==install.supabase_project_ref||freshInstall.installation_id!==install.installation_id))throw operationError("INSTALLATION_TARGET_CHANGED","Database target changed after the initialization request.",409,false,String(operation.id));
     const installation=await withExecutionLease(lease,()=>action==="initialize"?initializeSupabaseDatabase(freshInstall,input.releaseId,input.databaseMode):action==="update_rollback"?rollbackCustomerUpdate(freshInstall,String(input.reason||"")):runCustomerDeployer(freshInstall,action,input.version,input.channel,input.releaseId,input.reason,async(state,detail={})=>{
@@ -150,6 +151,7 @@ export async function runBaseLifecycleOperation(input:{
         if("migrationHeadAfter" in detail)progressPatch.migration_head_after=(detail as any).migrationHeadAfter||null;
       }
       operation=await patchOperation(String(operation.id),progressPatch);
+      lease.stage=state;
     }));
     if(!lease.acquired||!lease.authorized)throw operationError("OPERATION_AUTHORITY_UNVERIFIED","The execution did not establish authoritative ownership.",503,false,String(operation.id));
     let verifiedTarget:{projectId:string;deploymentId:string}|null=null;

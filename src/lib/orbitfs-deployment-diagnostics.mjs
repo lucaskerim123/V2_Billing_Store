@@ -52,6 +52,14 @@ export function createDeploymentIncident({operationId,action,state,error,reconci
  const [title,guidance,recovery]=registry[errorId];
  return {version:1,errorId,incidentId:safeId(operationId),originalCode,action:actions.has(action)?action:null,stage:phases.has(state)?state:null,httpStatus:safeStatus(error?.status),occurredAt:safeDate(occurredAt),title,guidance,recoveryState:reconciliationRequired?"reconciliation_required":recovery};
 }
+// Authority receipts are read-only evidence. Never use them to release locks.
+export function verifiedAuthorityIncident(row,remote){
+ const claim=row?.detail?.authorityClaim;
+ const op=remote?.operation,receipt=remote?.receipt,incident=receipt?.incident;
+ if(remote?.ok!==true||!claim||claim.operationId!==row.id||op?.operation_id!==row.id||op.installation_id!==claim.installationId||op.license_id!==claim.licenseId||op.operation_kind!==claim.kind||op.release_id!==claim.releaseId||op.reported_phase!=="failed"||receipt?.phase!=="failed"||receipt.release_id!==claim.releaseId||incident?.version!==1||incident.authority!=="license-manager"||incident.incidentId!==row.id||incident.operationId!==row.id||incident.installationId!==claim.installationId||incident.releaseId!==claim.releaseId||! /^[a-f0-9]{64}$/i.test(String(op.authorization?.checksum||""))||incident.artifactSha256!==String(op.authorization.checksum).toLowerCase()||!/^OFS-\d{4}$/.test(String(incident.errorId||""))||typeof incident.title!=="string"||incident.title.length>200||typeof incident.guidance!=="string"||incident.guidance.length>500||!recoveries.has(incident.recoveryState))return null;
+ const active=phases.has(row.state)&&!["completed","failed"].includes(row.state);
+ return {version:1,authority:"license-manager",errorId:incident.errorId,incidentId:row.id,originalCode:safeCode(incident.originalCode),action:actions.has(row.action)?row.action:null,stage:phases.has(incident.stage)?incident.stage:null,httpStatus:safeStatus(incident.httpStatus),occurredAt:safeDate(incident.occurredAt),title:incident.title,guidance:incident.guidance,recoveryState:active&&(row.error_code==="OPERATION_RECONCILIATION_REQUIRED"||row.result?.providerReconciliationRequired===true)?"reconciliation_required":incident.recoveryState};
+}
 function persistedIncident(row){
  const incident=row?.result?.incident;
  if(incident?.version===1&&Object.hasOwn(registry,incident.errorId)&&incident.incidentId===row.id){

@@ -1,6 +1,7 @@
 export type ProviderBuildObservation={projectId:string;deploymentId:string;providerState:string};
 export function providerBuildObservation(provider:any,target:{projectId:string;deploymentId:string}):ProviderBuildObservation|null;
-export type DeploymentIncident={version:1;errorId:string;incidentId:string|null;originalCode:string;action:string|null;stage:string|null;httpStatus:number|null;occurredAt:string|null;title:string;guidance:string;recoveryState:string};
+export type DeploymentIncident={version:1;authority?:"license-manager";errorId:string;incidentId:string|null;originalCode:string;action:string|null;stage:string|null;httpStatus:number|null;occurredAt:string|null;title:string;guidance:string;recoveryState:string};
+export function verifiedAuthorityIncident(row:any,remote:any):DeploymentIncident|null;
 export function createDeploymentIncident(input:{operationId:unknown;action:unknown;state?:unknown;error:any;reconciliationRequired?:boolean;occurredAt?:string}):DeploymentIncident;
 export type ExecutionCheckpoint={heartbeatStale:boolean;reconciliationRequired:boolean;phase:string|null;label:string|null;submission:{projectId:string;releaseId:string;startedAt:string;candidateDeploymentId:string|null}|null;fileCount:number|null;uploadedFileCount:number|null};
 export function executionCheckpoint(row:any,observedAt:string):ExecutionCheckpoint;

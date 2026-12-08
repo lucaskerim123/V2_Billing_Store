@@ -193,7 +193,7 @@ export async function masterExecuteDeployment(input:any):Promise<MasterDeploymen
   // Do not transmit raw exception messages in failure receipts. License
   // Manager owns the registry and binds this observation to the exact lease.
   const {error:rawError,errorCode,httpStatus,...receiptInput}=input;
-  const incident=phase==="failed"&&lease?createDeploymentIncident({operationId:lease.operationId,action:input.action,error:{code:errorCode,message:rawError,status:httpStatus}}):undefined;
+  const incident=phase==="failed"&&lease?createDeploymentIncident({operationId:lease.operationId,action:input.action,state:lease.stage,error:{code:errorCode,message:rawError,status:httpStatus}}):undefined;
   const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...receiptInput,phase,...(lease?{operationId:lease.operationId}:{}),...(incident?{incident}: {})})},"deployer") as MasterDeploymentResult;
   if(lease){
     if(phase==="authorize"){
