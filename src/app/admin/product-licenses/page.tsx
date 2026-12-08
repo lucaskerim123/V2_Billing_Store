@@ -17,7 +17,6 @@ export default function ProductLicensesPage(){
   const [customerId,setCustomerId]=useState("");
   const [expiry,setExpiry]=useState("");
   const [maxInstallations,setMaxInstallations]=useState("1");
-  const [featureText,setFeatureText]=useState("");
   const [query,setQuery]=useState("");
   const [busy,setBusy]=useState("");
   const [error,setError]=useState("");
@@ -68,14 +67,11 @@ export default function ProductLicensesPage(){
     return groups;
   },{} as Record<string,Row[]>);
 
-  function featuresObject(){
-    return Object.fromEntries([...new Set(featureText.split(",").map(x=>x.trim().toLowerCase()).filter(Boolean))].map(x=>[x,true]));
-  }
 
   async function issue(){
     setBusy("issue");setError("");setNotice("");setNewKey("");
     try{
-      const result=await request("POST",{action:"issue",product,customerId,expires_at:expiry?new Date(expiry).toISOString():null,max_installations:Number(maxInstallations),features:featuresObject()});
+      const result=await request("POST",{action:"issue",product,customerId,expires_at:expiry?new Date(expiry).toISOString():null,max_installations:Number(maxInstallations)});
       const key=String(result.key||result.license?.license_key||result.license?.key||"");
       setNewKey(key);setNotice("Licence issued through License Manager.");
       await refresh();
@@ -98,11 +94,9 @@ export default function ProductLicensesPage(){
 
   async function save(row:Row,form:HTMLFormElement){
     const id=idOf(row);const data=new FormData(form);
-    const rawFeatures=String(data.get("features")||"");
-    const features=Object.fromEntries([...new Set(rawFeatures.split(",").map(x=>x.trim().toLowerCase()).filter(Boolean))].map(x=>[x,true]));
     setBusy("save:"+id);setError("");setNotice("");
     try{
-      await request("POST",{action:"update",licenseId:id,customer_external_id:String(data.get("customer_external_id")||"").trim()||null,external_reference:String(data.get("external_reference")||"").trim()||null,expires_at:String(data.get("expires_at")||"")?new Date(String(data.get("expires_at"))).toISOString():null,max_installations:Number(data.get("max_installations")),features});
+      await request("POST",{action:"update",licenseId:id,customer_external_id:String(data.get("customer_external_id")||"").trim()||null,external_reference:String(data.get("external_reference")||"").trim()||null,expires_at:String(data.get("expires_at")||"")?new Date(String(data.get("expires_at"))).toISOString():null,max_installations:Number(data.get("max_installations"))});
       setNotice("Licence details updated in License Manager.");await refresh();
     }catch(e:any){setError(e?.message||"Could not update licence")}
     finally{setBusy("")}
@@ -124,7 +118,6 @@ export default function ProductLicensesPage(){
         <label>Customer<select value={customerId} onChange={e=>setCustomerId(e.target.value)}><option value="">Select customer</option>{customers.map(c=><option key={c.id} value={c.id}>{c.name||c.email||c.customer_number}</option>)}</select></label>
         <label>Expiry (optional)<input type="datetime-local" value={expiry} onChange={e=>setExpiry(e.target.value)}/></label>
         <label>Maximum installations<input type="number" min="1" max="1000" value={maxInstallations} onChange={e=>setMaxInstallations(e.target.value)}/></label>
-        <label>Feature entitlements (comma separated)<input value={featureText} onChange={e=>setFeatureText(e.target.value)} placeholder="feature.one, feature.two"/></label>
         <button type="button" disabled={!!busy||!product||!customerId||!selectedCustomer||selectedStrategy==="component"} onClick={()=>void issue()}>{busy==="issue"?"Issuing…":"Issue licence"}</button>
       </div>
       {selectedStrategy==="component"&&<small className="muted">This product is an entitlement on its configured base product licence.</small>}
@@ -138,7 +131,6 @@ export default function ProductLicensesPage(){
         {Object.entries(groupedLicenses).map(([groupName,groupRows])=><section key={groupName} className="orbitReferenceGroup"><div className="orbitReferenceSectionHead"><div><b>{groupName}</b><small>{groupRows.length} licences</small></div></div>{groupRows.map((row:Row)=>{
           const id=idOf(row);const status=statusOf(row);const policy=row.metadata?.license_policy||{};
           const expires=row.expires_at?new Date(row.expires_at).toISOString().slice(0,16):"";
-          const featureNames=Object.entries(policy.features||row.features||{}).filter(([,v])=>Boolean(v)).map(([k])=>k).join(", ");
           return <details className="orbitReferenceLicenceCard" key={id}>
             <summary className="orbitReferenceLicenceTop"><div><h3>{row.product||row.product_code||"Product"}</h3><p>{id} · {row.license_key_last4?"••••-"+row.license_key_last4:"Key protected"} · {row.customer_external_id||"Unassigned customer"}</p></div><span className="orbitMiniState">{status}</span></summary>
             <div className="orbitReferenceLicenceBody">
@@ -147,7 +139,6 @@ export default function ProductLicensesPage(){
                 <label>Order/reference<input name="external_reference" defaultValue={row.external_reference||""}/></label>
                 <label>Expiry<input name="expires_at" type="datetime-local" defaultValue={expires}/></label>
                 <label>Max installations<input name="max_installations" type="number" min="1" max="1000" defaultValue={String(policy.max_installations||row.max_installations||1)}/></label>
-                <label>Features (comma separated)<input name="features" defaultValue={featureNames}/></label>
                 <button type="submit" disabled={!!busy}>{busy==="save:"+id?"Saving…":"Save changes"}</button>
               </form>
               <div className="orbitReferenceLicenceActions">

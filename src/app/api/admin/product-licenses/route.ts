@@ -62,9 +62,9 @@ export async function POST(req:Request){
       if(!Number.isInteger(maxInstallations)||maxInstallations<1||maxInstallations>1000)return Response.json({error:"Installation limit must be between 1 and 1000"},{status:400});
       const expiresAt=body.expires_at?new Date(String(body.expires_at)):null;
       if(expiresAt&&Number.isNaN(expiresAt.getTime()))return Response.json({error:"Invalid expiry date"},{status:400});
-      const features=body.features&&typeof body.features==="object"&&!Array.isArray(body.features)?body.features:{};
+      const features=body.features&&typeof body.features==="object"&&!Array.isArray(body.features)?body.features:undefined;
       const reference=String(body.external_reference||`billing-manual:${crypto.randomUUID()}`).trim();
-      const remote=await masterIssue({product,customer_external_id:customerNumber,external_reference:reference,expires_at:expiresAt?.toISOString()||null,max_installations:maxInstallations,features,metadata:{source:"v2_billing_store_product_license",customerId:customer.id,customerNumber,issuedBy:actor.user.id}});
+      const remote=await masterIssue({product,customer_external_id:customerNumber,external_reference:reference,expires_at:expiresAt?.toISOString()||null,max_installations:maxInstallations,...(features===undefined?{}:{features}),metadata:{source:"v2_billing_store_product_license",customerId:customer.id,customerNumber,issuedBy:actor.user.id}});
       const newId=licenseId(remote);
       if(!newId)throw new Error("License Manager did not return a licence ID");
       const key=String(remote?.license_key||remote?.licenseKey||remote?.key||remote?.license?.license_key||"");

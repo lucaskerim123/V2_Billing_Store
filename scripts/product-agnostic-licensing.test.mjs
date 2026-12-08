@@ -177,3 +177,8 @@ test('admin customer licence controller keeps rotate and per-installation unlock
  assert.match(page,/control\(String\(b\.license_id\),"rotate"\)/);
  assert.match(page,/control\(String\(b\.license_id\),"unlock-installation",String\(i\.installation_id\)\)/);
 });
+
+test('unused feature entitlement fields are absent from Billing administration and omitted grants are not overwritten',()=>{
+ const page=read('../src/app/admin/product-licenses/page.tsx');const api=read('../src/app/api/admin/product-licenses/route.ts');
+ assert.doesNotMatch(page,/featureText|featuresObject|name="features"|rawFeatures/);assert.match(api,/features===undefined\?\{\}:\{features\}/);assert.match(api,/masterIssue\(/);
+});
