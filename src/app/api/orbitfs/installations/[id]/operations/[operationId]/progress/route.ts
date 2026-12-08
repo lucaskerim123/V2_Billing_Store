@@ -11,7 +11,7 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string;operat
     const install=await loadInstallation(id,user.id);
     const db=licenseDb();
     const {data:operation,error}=await db.from("orbitfs_deployment_operations")
-      .select("id,action,state,created_at,updated_at,heartbeat_at,completed_at,vercel_project_id,vercel_deployment_id,error_code,error_detail,result")
+      .select("id,action,state,created_at,updated_at,heartbeat_at,completed_at,vercel_project_id,vercel_deployment_id,error_code,error_detail,result,detail")
       .eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",user.id).maybeSingle();
     if(error)throw error;
     if(!operation)return Response.json({code:"OPERATION_NOT_FOUND",error:"Operation not found."},{status:404,headers:{"cache-control":"no-store"}});

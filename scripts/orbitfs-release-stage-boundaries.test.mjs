@@ -1131,3 +1131,21 @@ test("recorded build observations retain separate deployment identities and neve
  assert.equal(feed.state,"verifying");
  assert.doesNotMatch(JSON.stringify(feed),/private|percentComplete/);
 });
+
+
+test("Base submission checkpoints retain exact operation identity, measured uploads and stale ownership",async()=>{
+ const {executionCheckpoint,providerBuildObservation}=await import("../src/lib/orbitfs-deployment-diagnostics.mjs");
+ const row={id:"op-1",action:"deploy",state:"deploying",heartbeat_at:"2026-12-07T00:00:00Z",detail:{baseExecutionPhase:"submitting",fileCount:20,uploadedFileCount:20,baseSubmission:{operationId:"op-1",installationId:"install-1",releaseId:"release-1",projectId:"prj_one",startedAt:"2026-12-07T00:00:00Z",artifactSha256:"a".repeat(64),secret:"not-visible"}}};
+ const checkpoint=executionCheckpoint(row,"2026-12-07T00:31:00Z");
+ assert.equal(checkpoint.reconciliationRequired,true);
+ assert.equal(checkpoint.submission.candidateDeploymentId,null);
+ assert.equal(checkpoint.uploadedFileCount,20);
+ assert.doesNotMatch(JSON.stringify(checkpoint),/not-visible|artifactSha256/);
+ assert.equal(executionCheckpoint({...row,id:"op-2"},"2026-12-07T00:00:10Z").submission,null);
+ assert.equal(executionCheckpoint({...row,detail:{...row.detail,uploadedFileCount:21}},"2026-12-07T00:00:10Z").uploadedFileCount,null);
+ assert.equal(providerBuildObservation({id:"dpl_one",projectId:"prj_one",readyState:"BLOCKED"},{projectId:"prj_one",deploymentId:"dpl_one"}).providerState,"BLOCKED");
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const base=source.slice(source.indexOf("  const baseLease=currentExecutionLease();"));
+ assert.ok(base.indexOf('baseExecutionPhase:"submitting"')<base.indexOf('"/v13/deployments",{method:"POST"'));
+ assert.ok(base.indexOf('baseExecutionPhase:"building"')<base.indexOf('const mirror=await licenseDb()'));
+});

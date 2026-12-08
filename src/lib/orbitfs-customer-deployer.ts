@@ -695,11 +695,11 @@ async function waitForReady(install:any,id:string,projectId:string,componentGrou
     const observation=providerBuildObservation(last,{projectId,deploymentId:id});
     const state=String(last?.readyState||last?.state||"").toUpperCase();
     if(observation&&observation.providerState!==lastObserved){
-      await event(install,"provider.build.observed",state==="READY"?"ok":["ERROR","CANCELED","CANCELLED"].includes(state)?"error":"info","Provider build status observed",{...observation,componentGroup});
+      await event(install,"provider.build.observed",state==="READY"?"ok":["ERROR","CANCELED","CANCELLED","BLOCKED"].includes(state)?"error":"info","Provider build status observed",{...observation,componentGroup});
       lastObserved=observation.providerState;
     }
     if(state==="READY")return last;
-    if(["ERROR","CANCELED","CANCELLED"].includes(state)){
+    if(["ERROR","CANCELED","CANCELLED","BLOCKED"].includes(state)){
       const diagnostics=await deploymentDiagnostics(userId,id);
       const native=String(last?.errorMessage||last?.error?.message||last?.errorCode||last?.error?.code||"").trim();
       const detail=[native,...diagnostics].filter(Boolean).join(" | ").slice(0,4000);
@@ -2023,7 +2023,13 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     }
   }
   const parsed=await readBasePackage(release);
-  if(action==="deploy"&&!install.vercel_project_id)install=await ensureVercelProject(install);
+  const baseLease=currentExecutionLease();
+  if(!baseLease?.acquired||!baseLease.authorized||!progress)fail("Base execution requires a tracked authoritative operation and checkpoint writer",409,"OPERATION_CONTEXT_REQUIRED");
+  if(action==="deploy"&&!install.vercel_project_id){
+    await progress!("deploying",{baseExecutionPhase:"project_creating"});
+    install=await ensureVercelProject(install);
+  }
+  await progress!("deploying",{baseExecutionPhase:"project_recorded",projectId:install.vercel_project_id||null});
   if(!install.vercel_project_id)fail("Customer Vercel project is unavailable for this deployment action",409,"BASE_PROJECT_NOT_FOUND");
   await ensureStandardPanelProtection(install);
   const packageDatabaseSchema=String((parsed.pkg as any).databaseSchemaVersion||(parsed.pkg as any).releaseInfo?.databaseSchemaVersion||release.manifest?.databaseSchemaVersion||"").trim();
@@ -2039,29 +2045,42 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     await event(install,"base.redeploy.database.completed","ok","Existing Base database migration check completed before redeploy",{fromReleaseId:installedReleaseId||null,toReleaseId:String(release.id),databaseMigrations:redeployMigrations});
   }
   const deploymentInstall=action==="redeploy"&&packageDatabaseSchema?{...install,schema_version:packageDatabaseSchema}:install;
+  await progress!("deploying",{baseExecutionPhase:"configuring"});
   await configureVercel(deploymentInstall,String(release.version),undefined,requestedChannel,String(release.id),String(release.sha256||release.checksum||""),String(release.source_sha||release.source_commit||release.manifest?.sourceCommit||""));
+  await progress!("deploying",{baseExecutionPhase:"configured"});
   const installedDatabaseSchema=String(deploymentInstall.schema_version||"").trim();
   const requireExactDatabaseSchema=release?.manifest?.compatibility?.databaseSchema?.required===true||release?.manifest?.requireDatabaseSchemaMatch===true;
   if(requireExactDatabaseSchema&&packageDatabaseSchema&&installedDatabaseSchema&&packageDatabaseSchema!==installedDatabaseSchema)fail(`Base release ${release.version} explicitly requires database schema ${packageDatabaseSchema}, but this installation is initialized with schema ${installedDatabaseSchema}.`,409);
   const projectSettings={framework:"sveltekit",installCommand:"npm ci",buildCommand:"npm run build",...(parsed.pkg.projectSettings||{}),nodeVersion:"22.x"};
   const deploymentFiles=baseVercelDeploymentFiles(parsed.files);
-  await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length});
+  await progress?.("deploying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,baseExecutionPhase:"uploading"});
   await event(install,"deployment.uploading","info",`Uploading ${deploymentFiles.length} verified Base application files to Vercel`,{action,releaseId:release.id,fileCount:deploymentFiles.length,artifactFileCount:parsed.files.length,databaseAssetsExcluded:parsed.files.length-deploymentFiles.length});
   const uploadedFiles=await uploadVercelDeploymentFiles(String(install.auth_user_id),deploymentFiles);
-  const body:any={name:install.vercel_project_name||`orbitfs-${install.installation_id.slice(-8)}`.toLowerCase(),project:install.vercel_project_id,target:"production",files:uploadedFiles,projectSettings,meta:{orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:action,orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(parsed.pkg.sourceCommit||release.sourceCommit||""),orbitfsInstallationRoute:"billing_store"}};
+  await progress!("deploying",{baseExecutionPhase:"uploaded",uploadedFileCount:uploadedFiles.length,fileCount:deploymentFiles.length});
+  await event(install,"deployment.upload.completed","ok","Verified application files uploaded",{fileCount:uploadedFiles.length});
+  const baseSubmission={operationId:baseLease!.operationId,installationId:String(install.installation_id),releaseId:String(release.id),projectId:String(install.vercel_project_id),previousDeploymentId:install.vercel_deployment_id||null,artifactSha256:parsed.artifactSha256,startedAt:new Date().toISOString()};
+  const body:any={name:install.vercel_project_name||`orbitfs-${install.installation_id.slice(-8)}`.toLowerCase(),project:install.vercel_project_id,target:"production",files:uploadedFiles,projectSettings,meta:{orbitfsReleaseId:String(release.id),orbitfsVersion:String(release.version),orbitfsAction:action,orbitfsChannel:requestedChannel,orbitfsSourceCommit:String(parsed.pkg.sourceCommit||release.sourceCommit||""),orbitfsInstallationRoute:"billing_store",orbitfsOperationId:baseSubmission.operationId,orbitfsInstallationId:baseSubmission.installationId}};
   await event(install,"deployment.started","info",`Deploying ${release.version}`,{action,releaseId:release.id,fileCount:parsed.files.length,checksum:parsed.artifactSha256});
+  await progress!("deploying",{baseExecutionPhase:"submitting",baseSubmission});
+  await heartbeatExecutionLease(baseLease!);
   const created=await vercelApi(install.auth_user_id,"/v13/deployments",{method:"POST",body:JSON.stringify(body)});if(!created?.id&&!created?.uid)fail("Vercel did not return a deployment id",502);
   const deploymentId=String(created.id||created.uid);
-  await licenseDb().from("orbitfs_installations").update({vercel_deployment_id:deploymentId,state:"deploying",last_error:null,updated_at:new Date().toISOString()}).eq("id",install.id);
+  // Persist the exact candidate before updating the installation mirror.
+  await progress!("deploying",{baseExecutionPhase:"building",baseCandidateDeploymentId:deploymentId,projectId:baseSubmission.projectId,deploymentId});
+  const mirror=await licenseDb().from("orbitfs_installations").update({vercel_deployment_id:deploymentId,state:"deploying",last_error:null,updated_at:new Date().toISOString()}).eq("id",install.id);
+  if(mirror.error)throw mirror.error;
   await event(install,"deployment.created","info",`Vercel deployment ${deploymentId} created`,{action,releaseId:release.id,deploymentId,projectId:install.vercel_project_id});
   await progress?.("verifying",{action,releaseId:String(release.id),projectId:install.vercel_project_id,deploymentId});
   const ready=await waitForReady(install,deploymentId,String(install.vercel_project_id),"base"),state=String(ready?.readyState||ready?.state||"");if(state!=="READY")fail("Vercel deployment did not become ready within the deployment window",504);
+  await progress!("verifying",{baseExecutionPhase:"build_ready"});
   const previousVersion=install.release_version||null,deploymentUrl=ready?.url?`https://${String(ready.url).replace(/^https?:\/\//,"")}`:install.deployment_url;
   const selectedBaseAlias=await ensureSelectedBaseVercelAliasOnDeployment(install,deploymentId);
   const productionUrl=selectedBaseAlias?`https://${selectedBaseAlias}`:await resolveProductionUrl(install,ready);
   // Register the deployed Base as Billing-managed before the customer opens its
   // first-time installer. Licence activation itself happens later inside Base.
+  await progress!("verifying",{baseExecutionPhase:"registering"});
   await registerInstalledBaseRoute(productionUrl||deploymentUrl,install,deploymentId);
+  await progress!("verifying",{baseExecutionPhase:"registered"});
   // Do not publish an individual protected deployment URL as the customer-facing address.
   await configureVercel(deploymentInstall,String(release.version),productionUrl||undefined,requestedChannel,String(release.id),parsed.artifactSha256,String(parsed.pkg.sourceCommit||release.sourceCommit||""));
   // Billing Store owns deployment coordination only. Base owns first-time bootstrap:
@@ -2074,7 +2093,9 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   if(history.error)throw history.error;
   const customerResult=await licenseDb().from("customers").select("id,auth_user_id,user_id,customer_number,name,email").or(billingCustomerUserFilter(String(install.auth_user_id))).limit(1).maybeSingle();
   const customer=customerResult.data||null;
+  await progress!("verifying",{baseExecutionPhase:"recording_receipt"});
   await masterExecuteDeployment({action,phase:"completed",releaseId:release.id,installationId:install.installation_id,userRef:install.auth_user_id,licenseId:authorityLicenseId,channel:requestedChannel,productVersion:String(release.version),previousVersion:previousVersion,deploymentId,deploymentUrl,projectId:install.vercel_project_id,projectName:install.vercel_project_name,customerIdentity:{customerId:customer?.id||null,customerNumber:customer?.customer_number||null,customerName:customer?.name||null,customerEmail:customer?.email||null,installationId:install.installation_id}});
+  await progress!("verifying",{baseExecutionPhase:"receipt_recorded"});
   await event(data,action==="rollback"?"deployment.rollback.completed":"deployment.completed","ok",action==="rollback"?`Base rollback restored ${release.version} as fresh deployment ${deploymentId}`:`Vercel deployment ${deploymentId} is ready`,{action,releaseId:release.id,version:release.version,deploymentId,reason:rollbackReason||undefined,databaseMigrations:redeployMigrations});return data;
   }catch(error:any){
     if(error?.orbitfsFailureReported===true||error?.completionReconciliationRequired===true)throw error;

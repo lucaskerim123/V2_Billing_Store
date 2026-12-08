@@ -33,7 +33,7 @@ function classify(code,message,action){
  if(code==="42601"||/\b42601\b/.test(message))return "OFS-2101";
  if(/invalid.client.secret|invalid_client/i.test(message))return "OFS-1101";
  if(code==="VERCEL_PROJECT_CREATE_REJECTED")return "OFS-3102";
- if(/BUILD_UTILS_SPAWN_1|build failed/i.test(message))return "OFS-4101";
+ if(/BUILD_UTILS_SPAWN_1|VERCEL_DEPLOYMENT_FAILED/.test(code)||/BUILD_UTILS_SPAWN_1|build failed|Vercel deployment failed/i.test(message))return "OFS-4101";
  if(/setup registration/i.test(message))return "OFS-5101";
  if(/no published Engine-backed Update/i.test(message))return "OFS-6101";
  if(/Engine registration/i.test(message))return "OFS-6102";
@@ -62,7 +62,7 @@ function persistedIncident(row){
  if(!row.error_code)return null;
  return createDeploymentIncident({operationId:row.id,action:row.action,state:row.state,error:{code:row.error_code,message:row.error_detail},reconciliationRequired:row.state!=="failed"&&row.state!=="completed"&&row.error_code==="OPERATION_RECONCILIATION_REQUIRED",occurredAt:row.completed_at||row.updated_at});
 }
-const providerStates=new Set(["QUEUED","INITIALIZING","BUILDING","READY","ERROR","CANCELED"]);
+const providerStates=new Set(["QUEUED","INITIALIZING","BUILDING","READY","ERROR","CANCELED","BLOCKED"]);
 export function providerBuildObservation(provider,target){
  const projectId=safeId(target?.projectId),deploymentId=safeId(target?.deploymentId);
  if(!projectId||!deploymentId||String(provider?.id||provider?.uid||"")!==deploymentId||String(provider?.projectId||"")!==projectId)return null;
@@ -70,7 +70,7 @@ export function providerBuildObservation(provider,target){
  const providerState=raw==="CANCELLED"?"CANCELED":raw;
  return providerStates.has(providerState)?{projectId,deploymentId,providerState}:null;
 }
-const providerLabels={QUEUED:"Provider build queued",INITIALIZING:"Provider initializing build",BUILDING:"Provider building application",READY:"Provider build ready — routing and runtime verification separate",ERROR:"Provider build failed",CANCELED:"Provider build canceled"};
+const providerLabels={QUEUED:"Provider build queued",INITIALIZING:"Provider initializing build",BUILDING:"Provider building application",READY:"Provider build ready — routing and runtime verification separate",ERROR:"Provider build failed",CANCELED:"Provider build canceled",BLOCKED:"Provider blocked the build"};
 const eventLabels=Object.freeze({
  "provider.build.observed":"Provider build status observed",
  "database.initializing":"Initializing approved database schema",
@@ -92,6 +92,7 @@ const eventLabels=Object.freeze({
  "vercel.project_ready":"Vercel project recorded",
  "supabase.runtime_credentials_attested":"Runtime configuration attested",
  "deployment.uploading":"Submitting verified application files",
+ "deployment.upload.completed":"Verified application files uploaded",
  "deployment.started":"Deployment requested",
  "deployment.created":"Provider deployment created",
  "deployment.completed":"Provider deployment ready",
@@ -109,17 +110,32 @@ const eventLabels=Object.freeze({
  "update.rollback.started":"Update rollback started",
  "update.rollback.completed":"Update rollback completed"
 });
+const basePhases=Object.freeze({project_creating:"Creating Vercel project",project_recorded:"Project recorded",configuring:"Configuring project",configured:"Configuration returned successfully",uploading:"Uploading files",uploaded:"File uploads acknowledged",submitting:"Deployment submission started; outcome may be unknown",building:"Candidate recorded; provider build pending",build_ready:"Provider build ready; runtime verification pending",registering:"Registering Base setup route",registered:"Setup route registration confirmed",recording_receipt:"Recording authority receipt",receipt_recorded:"Authority receipt recorded; terminal verification pending"});
+export function executionCheckpoint(row,observedAt){
+ const detail=row?.detail||{};
+ const active=phases.has(row?.state)&&!["completed","failed"].includes(row.state);
+ const stamp=safeDate(row?.heartbeat_at);
+ const now=safeDate(observedAt);
+ const heartbeatStale=Boolean(active&&stamp&&now&&Date.parse(now)-Date.parse(stamp)>30*60*1000);
+ const baseAction=["deploy","redeploy","rollback"].includes(row?.action);
+ const phase=baseAction&&Object.hasOwn(basePhases,detail.baseExecutionPhase)?detail.baseExecutionPhase:null;
+ const submission=detail.baseSubmission;
+ const valid=Boolean(baseAction&&submission?.operationId===row.id&&safeId(submission.installationId)&&safeId(submission.releaseId)&&safeId(submission.projectId)&&safeDate(submission.startedAt)&&/^[a-f0-9]{64}$/i.test(String(submission.artifactSha256||"")));
+ const fileCount=baseAction?safeCount(detail.fileCount):null;
+ const count=baseAction?safeCount(detail.uploadedFileCount):null;
+ return {heartbeatStale,reconciliationRequired:Boolean(active&&(heartbeatStale||row.error_code==="OPERATION_RECONCILIATION_REQUIRED"||row.result?.providerReconciliationRequired===true)),phase,label:phase?basePhases[phase]:null,submission:valid?{projectId:submission.projectId,releaseId:submission.releaseId,startedAt:submission.startedAt,candidateDeploymentId:safeId(detail.baseCandidateDeploymentId)}:null,fileCount,uploadedFileCount:count!==null&&fileCount!==null&&count<=fileCount?count:null};
+}
 export function deploymentProgress(row,events,observedAt=new Date().toISOString()){
  const related=(Array.isArray(events)?events:[]).filter(event=>event?.detail?.operationId===row.id&&safeDate(event.created_at)&&Object.hasOwn(eventLabels,event.event_type)).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)||String(a.id).localeCompare(String(b.id))).flatMap(event=>{
   const detail=event.detail;
   const build=event.event_type==="provider.build.observed"?providerBuildObservation({id:detail.deploymentId,projectId:detail.projectId,readyState:detail.providerState},detail):null;
   const componentGroup=["base","engine"].includes(detail.componentGroup)?detail.componentGroup:null;
   if(event.event_type==="provider.build.observed"&&(!build||!componentGroup))return [];
-  return [{id:safeId(event.id),type:event.event_type,label:build?providerLabels[build.providerState]:eventLabels[event.event_type],status:build?(build.providerState==="READY"?"ok":["ERROR","CANCELED"].includes(build.providerState)?"error":"info"):["info","ok","warning","error"].includes(event.status)?event.status:"info",createdAt:event.created_at,
+  return [{id:safeId(event.id),type:event.event_type,label:build?providerLabels[build.providerState]:eventLabels[event.event_type],status:build?(build.providerState==="READY"?"ok":["ERROR","CANCELED","BLOCKED"].includes(build.providerState)?"error":"info"):["info","ok","warning","error"].includes(event.status)?event.status:"info",createdAt:event.created_at,
   fileCount:safeCount(detail.fileCount),migrationCount:safeCount(detail.databaseMigrationCount),...(build?{...build,componentGroup}:{})}];
  });
  const builds=new Map();
  for(const event of related)if(event.type==="provider.build.observed")builds.set(event.projectId+":"+event.deploymentId,{projectId:event.projectId,deploymentId:event.deploymentId,providerState:event.providerState,componentGroup:event.componentGroup,observedAt:event.createdAt});
  const providerBuilds=[...builds.values()];
- return {version:1,operationId:safeId(row.id),action:actions.has(row.action)?row.action:null,state:phases.has(row.state)?row.state:null,startedAt:safeDate(row.created_at),completedAt:safeDate(row.completed_at),heartbeatAt:safeDate(row.heartbeat_at),lastActivityAt:related.at(-1)?.createdAt||null,observedAt:safeDate(observedAt),projectId:safeId(row.vercel_project_id),deploymentId:safeId(row.vercel_deployment_id),incident:persistedIncident(row),providerBuilds,events:related};
+ return {version:1,operationId:safeId(row.id),action:actions.has(row.action)?row.action:null,state:phases.has(row.state)?row.state:null,startedAt:safeDate(row.created_at),completedAt:safeDate(row.completed_at),heartbeatAt:safeDate(row.heartbeat_at),lastActivityAt:related.at(-1)?.createdAt||null,observedAt:safeDate(observedAt),projectId:safeId(row.vercel_project_id),deploymentId:safeId(row.vercel_deployment_id),incident:persistedIncident(row),checkpoint:executionCheckpoint(row,observedAt),providerBuilds,events:related};
 }

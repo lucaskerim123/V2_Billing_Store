@@ -23,3 +23,7 @@ License Manager owns technical release validation, licence/operation authorizati
 ## Checkpoint
 
 The existing MAIN diagnostic projection and read-only customer-scoped operation progress API are the initial foundation. Billing adds exact provider build state observations and shares the progress component between Deployer and System Updater. No new migration required for this increment: existing event and operation tables are used. This is not a full log stream, durable worker implementation, single-source release contract or completed redesign. Those remain outstanding. Tests and CI must be verified before reporting the increment ready.
+
+## Implementation increment: Base checkpoint telemetry
+
+The shared provider console reads bounded, allowlisted provider build lines for the exact authenticated operation. The Base executor now records project/configuration/upload milestones, an immutable submission identity before the provider POST, candidate identity before the installation mirror, and setup/receipt milestones. Provider BLOCKED is treated as a failed build observation. Stale ownership is displayed without overwriting an existing recorded error or releasing its lock. These checkpoints are evidence for recovery, not an automatic resume mechanism; durable workers and authority-verified Base recovery still need implementation. No migration or deployment is part of this increment.

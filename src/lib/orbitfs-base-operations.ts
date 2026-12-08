@@ -42,7 +42,7 @@ export async function expireStaleBaseOperations(installationId:string){
     error_code:"OPERATION_RECONCILIATION_REQUIRED",
     error_detail:"The previous operation stopped reporting progress. Confirm provider state before releasing execution ownership.",
     updated_at:new Date().toISOString()
-  }).eq("installation_id",installationId).in("state",[...ACTIVE_STATES]).lt("heartbeat_at",cutoff);
+  }).eq("installation_id",installationId).in("state",[...ACTIVE_STATES]).lt("heartbeat_at",cutoff).is("error_code",null);
 }
 async function operationByKey(installationId:string,key:string){
   const {data,error}=await licenseDb().from("orbitfs_deployment_operations").select("*").eq("installation_id",installationId).eq("idempotency_key",key).maybeSingle();
