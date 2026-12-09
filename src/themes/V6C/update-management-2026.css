@@ -100,3 +100,32 @@ html[data-orbitfs-theme="V6C"][data-orbitfs-theme-surface="customer"] .v6c-route
  html[data-orbitfs-theme="V6C"][data-orbitfs-theme-surface="customer"] .v6c-route-updates .orbitUp2026.orbitV5Updater{padding:12px!important;gap:12px!important}
  html[data-orbitfs-theme="V6C"][data-orbitfs-theme-surface="customer"] .v6c-route-updates .orbitUp2026 .orbitV5UpdateReview{grid-template-columns:1fr!important}
 }
+
+/* Updater owns its progress layout; Base monitor selectors do not match here. */
+.orbitUp2026 > *, .orbitUp2026 .orbitLiveConsole * {min-width:0;max-width:100%;box-sizing:border-box}
+.orbitUp2026 .orbitLiveConsole{display:grid!important;grid-template-columns:minmax(0,1fr);gap:14px;padding:clamp(14px,2.5vw,24px);border:1px solid #27526d;border-radius:13px;background:linear-gradient(165deg,#0a263a,#061827);overflow-wrap:anywhere}
+.orbitUp2026 .orbitLiveConsoleHeading{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.orbitUp2026 .orbitLiveConsoleHeading>div{flex:1 1 220px}
+.orbitUp2026 .orbitLiveConsoleHeading h3{margin:4px 0}
+.orbitUp2026 .orbitLiveConsoleHeading .state{white-space:normal!important;text-align:center}
+.orbitUp2026 .orbitLiveMeta{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px}
+.orbitUp2026 .orbitLiveMeta>span{display:block;padding:9px 12px;border:1px solid #284a62;border-radius:8px;background:#071d2d;color:#afc9da;font-size:12px}
+.orbitUp2026 .orbitLiveActivity{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.orbitUp2026 .orbitLiveConsole>.orbitLiveActivity{padding:13px;border:1px solid #284a62;border-radius:9px;background:#071d2d}
+.orbitUp2026 .orbitLiveActivityRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,210px);align-items:start;gap:10px;padding:9px 0;border-bottom:1px solid #284a62}
+.orbitUp2026 details.orbitLiveActivityRow{display:block}
+.orbitUp2026 details.orbitLiveActivityRow[open]>summary{margin-bottom:10px}
+.orbitUp2026 .orbitLiveActivityRow>summary{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;cursor:pointer}
+.orbitUp2026 .orbitLiveActivityRow small{color:#a9c5d9;font-size:12px}
+.orbitUp2026 .orbitLiveError,.orbitUp2026 .orbitBaseStatusError{display:grid;gap:6px;padding:12px;border-radius:9px;border:1px solid #8c5340;background:#35231f;color:#ffd4bf}
+.orbitUp2026 .orbitBaseRecoveryActions{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.orbitUp2026 .orbitV5UpdateHint{min-width:0!important;max-width:100%!important;overflow-wrap:anywhere;white-space:normal!important}
+.orbitUp2026 .orbitV5UpdateHint:has(.orbitV5UpdateActions){display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:8px!important}
+.orbitUp2026 .orbitV5UpdateHint .orbitV5UpdateActions{width:100%!important;min-width:0!important;justify-content:flex-start!important;margin-top:4px!important}
+.orbitUp2026 .orbitV5UpdateHint .orbitV5UpdateActions>button,.orbitUp2026 .orbitBaseRecoveryActions>button{flex:0 1 auto;min-width:0!important;white-space:normal!important;overflow-wrap:anywhere}
+@media(max-width:640px){
+ .orbitUp2026 .orbitLiveActivityRow{grid-template-columns:minmax(0,1fr);gap:3px}
+ .orbitUp2026 .orbitLiveConsoleHeading>div{flex-basis:100%}
+ .orbitUp2026 .orbitV5UpdateHint .orbitV5UpdateActions>button,.orbitUp2026 .orbitBaseRecoveryActions>button{flex:1 1 100%!important;width:100%!important}
+ .orbitUp2026 .orbitLiveConsole{padding:12px}
+}
