@@ -1391,3 +1391,14 @@ test("Vercel mutation acknowledgements do not require a JSON body but identity r
  const helper=source.slice(source.indexOf("export async function parseVercelSuccessResponse"),source.indexOf("export async function vercelApi")).replace("export ","").replace("response:Response,path:string,method:string","response,path,method");
  await verifyProviderResponse(new Function(helper+";return parseVercelSuccessResponse")());
 });
+
+test("progress distinguishes interrupted promotion from active execution",()=>{
+ const source=read("src/lib/orbitfs-deployment-diagnostics.mjs");
+ const fn=new Function(source.slice(source.indexOf("export function operationProgressLabel")).replace("export ","")+";return operationProgressLabel")();
+ assert.equal(fn("promoting",true),"Reconciliation required");
+ assert.equal(fn("promoting",false),"promoting");
+ assert.equal(fn("completed",false),"completed");
+ const recovery=read("src/lib/orbitfs-operation-recovery.ts");
+ assert.match(recovery,/OPERATION_RECOVERY_GRACE_PERIOD/);
+ assert.match(recovery,/OPERATION_RESTORATION_REQUIRED/);
+});

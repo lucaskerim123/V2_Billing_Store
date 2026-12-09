@@ -344,7 +344,11 @@ export async function reconcileOperation(install:any,operationId:string){
  const state=await inspectOperationRecovery(install,operationId);
  const {local,claim,authority,receipt}=state;
  if(!ACTIVE.includes(local.state))return {operation:local,replayed:true};
- if(!state.recoverable)fail("PROVIDER_RECONCILIATION_REQUIRED","This operation is still reporting progress or lacks a safe terminal receipt. Its lock remains active.");
+ if(!state.recoverable){
+  if(!state.stale||!state.leaseStale){const next=Math.max(Date.parse(local.heartbeat_at||local.updated_at),Date.parse(authority.heartbeat_at))+STALE_MS;fail("OPERATION_RECOVERY_GRACE_PERIOD","Recovery cannot take ownership until both execution heartbeats expire. Earliest recovery check: "+(Number.isFinite(next)?new Date(next).toISOString():"unknown")+". No new deployment was started.");}
+  if(state.restorationAvailable)fail("OPERATION_RESTORATION_REQUIRED","The build reached promotion but no completed receipt exists. Use Restore previous production to verify or restore the exact previous target. No rebuild or database reset is needed.");
+  fail("PROVIDER_RECONCILIATION_REQUIRED","No safe terminal provider receipt was found. Ownership remains retained; the operation needs provider verification.");
+ }
  let outcome=String(authority.outcome||"");
  let recoveredCandidate:Awaited<ReturnType<typeof verifyInterruptedCandidate>>|null=null;
  let recoveredCandidates:Array<Awaited<ReturnType<typeof verifyInterruptedCandidate>>>|null=null;

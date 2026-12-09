@@ -747,7 +747,7 @@ export default function OrbitFSUpdateReleaseSystem({embedded=false}:{embedded?:b
       <div className="orbitV5UpdatePanelHeading"><div><p className="eyebrow">RECOVERY</p><h2>Repair & rollback</h2>
       <p>Recovery actions are manual, require explicit confirmation and remain subject to License Manager authority.</p></div>
       <span className={"state "+(appliedVersion?"ready":"waiting")}>{blockingBaseOperation?"OPERATION ACTIVE":appliedVersion?"UPDATE INSTALLED":"NO UPDATE INSTALLED"}</span></div>
-      {blockingBaseOperation&&<div className="orbitV5UpdateHint" role="status"><b>Unfinished operation</b><p>{String(activeOperation.action)} · {String(activeOperation.state)}</p><p>{interruptedOperation?"Verify or restore the recorded provider targets before starting another operation.":"The current operation is still reporting progress."}</p>{recoveryActions}</div>}
+      {blockingBaseOperation&&<div className="orbitV5UpdateHint" role="status"><b>Unfinished operation</b><p>{String(activeOperation.action)} · {interruptedOperation?"Reconciliation required":String(activeOperation.state)}</p><p>{interruptedOperation?"Verify or restore the recorded provider targets before starting another operation.":"The current operation is still reporting progress."}</p>{recoveryActions}</div>}
       {appliedVersion?<div className="orbitUp2026RecoveryControls">
         <p className="orbitV5UpdateHint">Installed Update v{appliedVersion} · Base v{baseVersion||"unknown"}</p>
       {appliedVersion&&<details className="orbitV5UpdateRecovery" open><summary>Repair / reapply installed Update</summary>

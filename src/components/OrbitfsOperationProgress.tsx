@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useState} from "react";
 import OrbitfsBuildConsole from "@/components/OrbitfsBuildConsole";
 import {createClient} from "@/lib/supabase";
-import type {deploymentProgress} from "@/lib/orbitfs-deployment-diagnostics.mjs";
+import {operationProgressLabel,type deploymentProgress} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 
 type Progress=ReturnType<typeof deploymentProgress>&{historyTruncated?:boolean};
 const time=(value:string|null|undefined)=>value?new Date(value).toLocaleString():"Not recorded";
@@ -38,11 +38,13 @@ export default function OrbitfsOperationProgress({installationId,operationId}:{i
  },[installationId,operationId,sb,refresh]);
  const state=feed?.state;
  const incident=feed?.incident;
+ const needsRecovery=feed?.checkpoint?.reconciliationRequired===true;
+ const displayState=operationProgressLabel(state,needsRecovery);
  return <section className="orbitLiveConsole" aria-label="Recorded deployment progress">
-  <div className="orbitLiveConsoleHeading"><div><p className="eyebrow">LIVE OPERATIONS</p><h3>{state?String(feed?.action||"Operation").replaceAll("_"," ")+" · "+state.replaceAll("_"," "):"Reading recorded operation"}</h3><p>Operation {operationId}</p></div><span className={"state "+(state==="completed"?"ready":state==="failed"||issue?"waiting":"current")}>{issue?"FEED UNAVAILABLE":state?state.toUpperCase():"CHECKING"}</span></div>
+  <div className="orbitLiveConsoleHeading"><div><p className="eyebrow">LIVE OPERATIONS</p><h3>{state?String(feed?.action||"Operation").replaceAll("_"," ")+" · "+displayState:"Reading recorded operation"}</h3><p>Operation {operationId}</p></div><span className={"state "+(state==="completed"?"ready":state==="failed"||needsRecovery||issue?"waiting":"current")}>{issue?"FEED UNAVAILABLE":displayState.toUpperCase()}</span></div>
   <div className="orbitLiveMeta"><span>Started: {time(feed?.startedAt)}</span><span>Last event: {time(feed?.lastActivityAt)}</span><span>Heartbeat: {time(feed?.heartbeatAt)}</span><span>Feed checked: {time(feed?.observedAt)}</span></div>
   {issue&&<p className="orbitLiveError" role="status">{issue}</p>}
-  {feed?.checkpoint?.reconciliationRequired&&<p className="orbitLiveError" role="status">{feed.checkpoint.heartbeatStale?"Execution heartbeat is stale.":"Execution requires reconciliation."} Ownership remains retained; use the existing recovery controls before retrying.</p>}
+  {feed?.checkpoint?.reconciliationRequired&&<p className="orbitLiveError" role="status">Execution stopped or lost its heartbeat; last recorded stage: {state}. Ownership remains retained until provider recovery is verified.</p>}
   {feed?.checkpoint?.label&&<div className="orbitLiveActivity"><b>Last recorded Base checkpoint</b><p>{feed.checkpoint.label}</p>{feed.checkpoint.uploadedFileCount!==null&&<p>{feed.checkpoint.uploadedFileCount} / {feed.checkpoint.fileCount} file uploads acknowledged</p>}{feed.checkpoint.submission&&<p className="muted">Candidate: {feed.checkpoint.submission.candidateDeploymentId||"Submission outcome not yet recorded"} · Submitted {time(feed.checkpoint.submission.startedAt)}</p>}</div>}
   {incident&&<div className="inlineStatus orbitBaseStatusError" role="alert"><b>{incident.errorId} · {incident.title}</b><p>{incident.guidance}</p><small>Incident: {incident.incidentId} · Original code: {incident.originalCode} · Recovery: {incident.recoveryState.replaceAll("_"," ")}</small></div>}
   {!!feed?.providerBuilds?.length&&<div className="orbitLiveActivity"><b>Provider build targets</b><p className="muted">Build readiness is separate from production routing and runtime verification.</p>{feed.providerBuilds.map(build=><details className="orbitLiveActivityRow" key={build.projectId+":"+build.deploymentId}><summary><b>{build.componentGroup==="base"?"Base":"Shared Engine"} · {build.providerState}</b><small>Observed {time(build.observedAt)}</small></summary><p className="muted">Project {build.projectId}</p><p className="muted">Deployment {build.deploymentId}</p><OrbitfsBuildConsole key={operationId+":"+build.projectId+":"+build.deploymentId} installationId={installationId} operationId={operationId} projectId={build.projectId} deploymentId={build.deploymentId}/></details>)}</div>}

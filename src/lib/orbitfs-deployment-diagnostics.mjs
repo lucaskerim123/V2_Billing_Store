@@ -147,3 +147,7 @@ export function deploymentProgress(row,events,observedAt=new Date().toISOString(
  const providerBuilds=[...builds.values()];
  return {version:1,operationId:safeId(row.id),action:actions.has(row.action)?row.action:null,state:phases.has(row.state)?row.state:null,startedAt:safeDate(row.created_at),completedAt:safeDate(row.completed_at),heartbeatAt:safeDate(row.heartbeat_at),lastActivityAt:related.at(-1)?.createdAt||null,observedAt:safeDate(observedAt),projectId:safeId(row.vercel_project_id),deploymentId:safeId(row.vercel_deployment_id),incident:persistedIncident(row),checkpoint:executionCheckpoint(row,observedAt),providerBuilds,events:related};
 }
+
+export function operationProgressLabel(state,reconciliationRequired){
+ return reconciliationRequired&&state!=="completed"&&state!=="failed"?"Reconciliation required":state?String(state).replaceAll("_"," "):"Checking";
+}
