@@ -42,6 +42,12 @@ export function previewUpdateReview(release:any,snapshot:any,install:any,binding
   const state=!components.includes(component as Component)?"unknown":!inventoryReady?"unverified":!installed?.installed?"not_installed":!entitled?"not_licensed":comparison===null?"version_unverified":comparison<0?"downgrade":"eligible";
   return {component,installedVersion,targetVersion,state};
  });
+ // Shared Engine and installed add-ons share a provider deployment. If one
+ // applicable Engine version is missing, defer that whole group, not Base.
+ const engineRows=rows.filter(row=>row.component!=="base"&&["eligible","version_unverified","downgrade"].includes(row.state));
+ if(rows.some(row=>row.component==="base"&&row.state==="eligible")&&engineRows.some(row=>row.state==="version_unverified"&&compareOrbitReleaseVersions(row.installedVersion,row.installedVersion)===null)&&engineRows.every(row=>row.state!=="downgrade"&&compareOrbitReleaseVersions(row.targetVersion,row.targetVersion)!==null)){
+  for(const row of engineRows)row.state="deferred_engine";
+ }
  for(const row of rows.filter(row=>["unknown","unverified","version_unverified","downgrade"].includes(row.state)))issues.push(updateComponentLabel(row.component)+": "+(row.state==="version_unverified"?"installed or target version evidence missing ("+(row.installedVersion||"unknown")+" → "+(row.targetVersion||"unknown")+").":row.state==="downgrade"?"forward downgrade blocked.":"provider identity not verified."));
  if(!rows.some(row=>row.state==="eligible"))issues.push("No verified installed and licensed component is eligible.");
  return {ready:issues.length===0,inventoryReady,minimumBase,requiredChannel,rows,issues};

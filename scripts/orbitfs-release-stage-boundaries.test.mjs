@@ -913,7 +913,7 @@ test("customer Update review rejects stale inventory, unknown targets, missing v
   [{...release,components:["unknown"]},snapshot,install,"stable"],
   [{...release,manifest:{...release.manifest,componentVersions:{}}},snapshot,install,"stable"],
   [{...release,manifest:{...release.manifest,componentVersions:{base:"0.9"}}},snapshot,install,"stable"],
-  [{...release,manifest:{...release.manifest,minimumBaseVersion:"2.0"}},snapshot,install,"stable"],
+  [{...release,manifest:{...release.manifest,operatorMinimumBaseVersion:"2.0"}},snapshot,install,"stable"],
   [{...release,manifest:{...release.manifest,baseCompatibilityChannel:"beta"}},snapshot,install,"stable"],
   [{...release,components:["mcp"]},snapshot,install,"stable"]
  ])assert.equal(previewUpdateReview(r,s,i,binding,channel).ready,false);
@@ -1363,3 +1363,16 @@ test("published Updates remain reviewable even when execution evidence is incomp
 });
 
 test("Billing Admin is the sole optional minimum Base policy source",()=>{const review=read("src/lib/orbitfs-update-review.ts");const executor=read("src/lib/orbitfs-customer-deployer.ts");assert.match(review,/const minimumBase=String\(manifest\?\.operatorMinimumBaseVersion/);assert.match(executor,/const requiredBase=String\(release\.manifest\?\.operatorMinimumBaseVersion/);assert.doesNotMatch(executor,/const artifactMinimum=/);assert.doesNotMatch(read("src/app/portal/orbitfs/releases/UpdateReleaseClient.tsx"),/Approved minimum Base version unavailable/);});
+
+test("combined Update permits Base while deferring the unverified installed Engine group",()=>{
+ const {previewUpdateReview,install,binding,snapshot}=updateReviewFixture();
+ const inventory={...snapshot,inventory:{...snapshot.inventory,engineHost:true,engineProjectId:"prj_engine",engineDeploymentId:"dpl_engine",addons:["mcp"],componentVersions:{base:"1.0",mcp:"1.0"}}};
+ const release={components:["base","engine-shared","mcp"],manifest:{componentVersions:{base:"1.0","engine-shared":"1.0",mcp:"2.0"}}};
+ const result=previewUpdateReview(release,inventory,install,binding,"stable");
+ assert.equal(result.ready,true);
+ assert.equal(result.rows[0].state,"eligible");
+ assert.equal(result.rows[1].state,"deferred_engine");
+ assert.equal(result.rows[2].state,"deferred_engine");
+ assert.equal(previewUpdateReview({...release,components:["engine-shared","mcp"]},inventory,install,binding,"stable").ready,false);
+ assert.equal(previewUpdateReview(release,{...inventory,inventory:{...inventory.inventory,componentVersions:{base:"1.0",mcp:"3.0"}}},install,binding,"stable").ready,false);
+});

@@ -309,7 +309,8 @@ function managementRows(value:any):any[]{
 async function resolveUpdateDatabaseMigrations(release:any,bundle:UpdateBundle,executionComponents:string[]){
   if(!releaseHasDatabasePackageContract(release)){
     const all=validateDatabaseContract(bundle);
-    const allowed=new Set(["shared",...executionComponents.map(value=>String(value||"").trim().toLowerCase()).filter(Boolean)]);
+    const scope=executionComponents.map(value=>String(value||"").trim().toLowerCase()).filter(Boolean);
+    const allowed=new Set([...scope,...(scope.some(component=>["engine-shared","mcp","apex","studio"].includes(component))?["shared"]:[])]);
     return {
       migrations:all.filter(migration=>allowed.has(String(migration.component||"shared").toLowerCase())),
       skippedByEntitlement:all.filter(migration=>!allowed.has(String(migration.component||"shared").toLowerCase())).map(migration=>migration.id),
