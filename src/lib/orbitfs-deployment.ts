@@ -422,7 +422,16 @@ async function vercelAccessToken(userId:string){const conn=await connection(user
 export async function customerVercelCredentials(userId:string){return vercelAccessToken(userId)}
 export async function customerInstallationDbSecret(installationRecordId:string){const secret=String(await installationSecret(installationRecordId,"db_secret")||"").trim();if(!secret)throw Object.assign(new Error("OrbitFS database secret is missing"),{status:409});return secret}
 function withTeam(path:string,teamId?:string|null){if(!teamId)return path;const u=new URL(path,VERCEL_API);u.searchParams.set("teamId",teamId);return u.pathname+u.search}
-export async function vercelApi(userId:string,path:string,init:RequestInit={}){const {token,teamId}=await vercelAccessToken(userId);const r=await fetch(`${VERCEL_API}${withTeam(path,teamId)}`,{...init,headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});if(!r.ok){const detail=await r.text(),message=`Vercel API ${r.status}: ${detail}`;if(r.status===401||r.status===403)await licenseDb().from("orbitfs_provider_connections").update({status:"error",last_error:message,updated_at:new Date().toISOString()}).eq("auth_user_id",userId).eq("provider","vercel");throw Object.assign(new Error(message),{status:r.status>=500?502:r.status});}return r.status===204?null:r.json()}
+export async function parseVercelSuccessResponse(response:Response,path:string,method:string){
+  if(response.status===204)return null;
+  const raw=await response.text();
+  // Promotion/rollback acknowledgements can be empty even with HTTP 200/201.
+  // The caller must still verify the exact production target independently.
+  const acknowledgement=method.toUpperCase()==="POST"&&/^\/v\d+\/projects\/[^/]+\/(?:promote|rollback)\/[^/?]+$/.test(path);
+  if(!raw.trim()&&acknowledgement)return null;
+  try{return JSON.parse(raw)}catch{throw Object.assign(new Error("Vercel returned an invalid or empty response; verify the provider outcome before retrying."),{status:502,code:"VERCEL_RESPONSE_INVALID",retryable:false});}
+}
+export async function vercelApi(userId:string,path:string,init:RequestInit={}){const {token,teamId}=await vercelAccessToken(userId);const r=await fetch(`${VERCEL_API}${withTeam(path,teamId)}`,{...init,headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});if(!r.ok){const detail=await r.text(),message=`Vercel API ${r.status}: ${detail}`;if(r.status===401||r.status===403)await licenseDb().from("orbitfs_provider_connections").update({status:"error",last_error:message,updated_at:new Date().toISOString()}).eq("auth_user_id",userId).eq("provider","vercel");throw Object.assign(new Error(message),{status:r.status>=500?502:r.status});}return parseVercelSuccessResponse(r,path,init.method||"GET")}
 
 export async function listSupabaseResources(userId:string){
   const [organizations,projects]=await Promise.all([supabaseApi(userId,"/organizations"),supabaseApi(userId,"/projects")]);

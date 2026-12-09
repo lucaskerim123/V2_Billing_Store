@@ -1376,3 +1376,18 @@ test("combined Update permits Base while deferring the unverified installed Engi
  assert.equal(previewUpdateReview({...release,components:["engine-shared","mcp"]},inventory,install,binding,"stable").ready,false);
  assert.equal(previewUpdateReview(release,{...inventory,inventory:{...inventory.inventory,componentVersions:{base:"1.0",mcp:"3.0"}}},install,binding,"stable").ready,false);
 });
+
+async function verifyProviderResponse(parse){
+ const response=(body,status=200)=>({status,text:async()=>body});
+ assert.equal(await parse(response(""),"/v10/projects/prj_x/promote/dpl_x","POST"),null);
+ assert.equal(await parse(response(""),"/v9/projects/prj_x/rollback/dpl_x","POST"),null);
+ assert.equal((await parse(response('{"id":"dpl_x"}'),"/v13/deployments","POST")).id,"dpl_x");
+ for(const [body,path,method] of [["","/v13/deployments","POST"],["","/v9/projects/prj_x","GET"],["{","/v10/projects/prj_x/promote/dpl_x","POST"]]){
+  await assert.rejects(parse(response(body),path,method),e=>e.code==="VERCEL_RESPONSE_INVALID");
+ }
+}
+test("Vercel mutation acknowledgements do not require a JSON body but identity reads do",async()=>{
+ const source=read("src/lib/orbitfs-deployment.ts");
+ const helper=source.slice(source.indexOf("export async function parseVercelSuccessResponse"),source.indexOf("export async function vercelApi")).replace("export ","").replace("response:Response,path:string,method:string","response,path,method");
+ await verifyProviderResponse(new Function(helper+";return parseVercelSuccessResponse")());
+});
