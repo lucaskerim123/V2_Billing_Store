@@ -307,16 +307,7 @@ function managementRows(value:any):any[]{
   return [];
 }
 async function resolveUpdateDatabaseMigrations(release:any,bundle:UpdateBundle,executionComponents:string[]){
-  if(!releaseHasDatabasePackageContract(release)){
-    const all=validateDatabaseContract(bundle);
-    const scope=executionComponents.map(value=>String(value||"").trim().toLowerCase()).filter(Boolean);
-    const allowed=new Set([...scope,...(scope.some(component=>["engine-shared","mcp","apex","studio"].includes(component))?["shared"]:[])]);
-    return {
-      migrations:all.filter(migration=>allowed.has(String(migration.component||"shared").toLowerCase())),
-      skippedByEntitlement:all.filter(migration=>!allowed.has(String(migration.component||"shared").toLowerCase())).map(migration=>migration.id),
-      source:"legacy-release-artifact" as const
-    };
-  }
+  if(!releaseHasDatabasePackageContract(release))fail("Update requires immutable License Manager database package references",409,"UPDATE_DATABASE_PACKAGE_MISSING");
 
   const refs=releaseDatabasePackageReferences(release);
   const engineTargets=executionComponents.map(value=>String(value||"").trim().toLowerCase()).filter(value=>["engine-shared","mcp","apex","studio"].includes(value));
@@ -368,6 +359,7 @@ async function resolveUpdateDatabaseMigrations(release:any,bundle:UpdateBundle,e
   if((bundle as any)?.releaseAnalysis?.flags?.schemaChanged===true&&!migrations.length){
     fail("Update contains database/schema changes but no applicable License Manager database migration",422);
   }
+  migrations.sort((a,b)=>a.file.split("/").at(-1)!.localeCompare(b.file.split("/").at(-1)!)||a.file.localeCompare(b.file));
   return {migrations,skippedByEntitlement,source:"license-manager-database-packages" as const};
 }
 
@@ -449,7 +441,7 @@ commit;`);
 
 type BaseMigration={id:string;file:string;size:number;sha256:string;data:string};
 async function releaseBaseMigrationChain(release:any):Promise<BaseMigration[]|null>{
-  if(!releaseHasDatabasePackageContract(release))return null;
+  if(!releaseHasDatabasePackageContract(release))fail("Base requires an immutable License Manager database package reference",409,"BASE_DATABASE_PACKAGE_MISSING");
   const resolved=await resolveReleaseDatabasePackage(release,"base");
   const payload=resolved.payload;
   const raw=Array.isArray(payload?.migrations)?payload.migrations:[];
