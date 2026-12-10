@@ -852,8 +852,9 @@ function manualExecutorFixture({engine=false,change}={}){
   checkpointKey:id=>"checkpoint:"+id,
   selectedEngineHostState:async()=>host,
   verifiedSelectedEngineHostUrl:async()=>"https://engine.vercel.app",
-  requireSystem:async capability=>assert.equal(capability,"rollback"),
-  vercelApi:async(u,path,opts)=>{assert.equal(opts.method,"POST");assert.equal(path,"/v9/projects/prj_engine/rollback/dpl_engine");writes.push("engine:dpl_engine");production.prj_engine="dpl_engine";},
+  requireSystem:async()=>{throw Error("Ordinary rollback authorization must not be called under an exact recovery fence");},
+  confirmProviderMutation:async(submit,verify)=>{await submit();await verify();},
+  vercelApi:async(u,path,opts)=>{assert.equal(opts.method,"POST");assert.ok(["/v9/projects/prj_engine/rollback/dpl_engine","/v9/projects/prj_base/rollback/dpl_base"].includes(path));if(path.includes("prj_base")){writes.push("base:dpl_base");production.prj_base="dpl_base";}else{writes.push("engine:dpl_engine");production.prj_engine="dpl_engine";}},
   rebindSelectedEngineVercelAlias:async()=>{},signedEngineHealth:async()=>{},
   commitEngineInventory:async(i,id,patch,restored)=>{assert.equal(id,"dpl_next_engine");assert.equal(patch.deploymentId,"dpl_engine");writes.push("inventory:dpl_engine");host.deploymentId=patch.deploymentId;active=restored;},
   writeEngineCheckpoint:async(i,id,value)=>{assert.equal(id,operationId);assert.equal(value.phase,"rolled_back");writes.push("checkpoint");},
@@ -1426,4 +1427,22 @@ test("failed promotion with terminal failed candidate and verified prior invento
  const result=await f.run();
  assert.equal(result.operation.state,"failed");
  assert.equal(f.finished.length,1);
+});
+
+test("READY candidate with uncertain promotion and predecessor still active requires fenced explicit restoration",async()=>{
+ const f=manualExecutorFixture({change:x=>{x.local.detail.basePatchPhase="promoting";x.production.prj_base="dpl_base";}});
+ const prepared=await f.prepare();assert.equal(f.writes.length,0);
+ await assert.rejects(prepared.restore(),e=>e.code==="PROVIDER_RECONCILIATION_REQUIRED");
+ f.authorize();await prepared.restore();assert.deepEqual(f.writes,["base:dpl_base"]);
+});
+test("missing shared version is reconstructed only from the exact approved shared file partition",()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const start=source.indexOf("export function sharedEngineVersionFromEvidence"),end=source.indexOf("async function recoverSharedEngineVersion",start);
+ const exports={};vm.runInNewContext(ts.transpileModule(source.slice(start,end),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,compareOrbitReleaseVersions:(a,b)=>a===b?0:null});
+ const files=[{file:"package.json",component:"shared",sha256:"a".repeat(64),size:2}],versions={"engine-shared":"1.2.3"},host={releaseId:"r",deploymentId:"d",projectId:"p"},active={...host,fileInventory:files},provider={id:"d",projectId:"p",meta:{orbitfsReleaseId:"r"}},release={id:"r",review_status:"approved",checksum:"b".repeat(64),manifest:{componentVersions:versions}},artifact={artifactSha256:release.checksum,root:{format:"orbitfs-update-bundle-v3",componentVersions:versions,payloads:{engine:{componentVersions:versions,files}}}};
+ const recover=exports.sharedEngineVersionFromEvidence;
+ assert.equal(recover(active,host,provider,release,artifact),"1.2.3");
+ assert.equal(recover({...active,fileInventory:[{...files[0],sha256:"c".repeat(64)}]},host,provider,release,artifact),null);
+ assert.equal(recover(active,host,{...provider,meta:{orbitfsReleaseId:"wrong"}},release,artifact),null);
+ assert.equal(recover(active,host,provider,release,{...artifact,artifactSha256:"wrong"}),null);
 });

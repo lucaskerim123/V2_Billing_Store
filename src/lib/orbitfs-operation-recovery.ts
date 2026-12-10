@@ -103,7 +103,9 @@ function samePriorInventory(expected:any,actual:any){
  for(const key of ["baseProjectId","baseDeploymentId",...(expected.engineHost?["engineProjectId","engineDeploymentId"]:[])])if(!expected[key]||actual[key]!==expected[key])return false;
  if(!Array.isArray(expected.addons)||!Array.isArray(actual.addons)||JSON.stringify([...actual.addons].sort())!==JSON.stringify([...expected.addons].sort()))return false;
  const versions=(value:any)=>Object.entries(value||{}).sort(([a],[b])=>a.localeCompare(b));
- return JSON.stringify(versions(actual.componentVersions))===JSON.stringify(versions(expected.componentVersions));
+ const observed={...(actual.componentVersions||{})};
+ if(expected.engineHost&&!Object.hasOwn(expected.componentVersions||{},"engine-shared"))delete observed["engine-shared"];
+ return JSON.stringify(versions(observed))===JSON.stringify(versions(expected.componentVersions));
 }
 export async function inspectOperationRecovery(install:any,operationId:string){
  if(!uuid.test(operationId))fail("OPERATION_ID_REQUIRED","Choose the exact operation to reconcile.",400);
