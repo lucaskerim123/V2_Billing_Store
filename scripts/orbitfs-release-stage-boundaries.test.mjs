@@ -1402,3 +1402,15 @@ test("progress distinguishes interrupted promotion from active execution",()=>{
  assert.match(recovery,/OPERATION_RECOVERY_GRACE_PERIOD/);
  assert.match(recovery,/OPERATION_RESTORATION_REQUIRED/);
 });
+
+test("promotion acknowledgement loss is settled by exact provider verification without a second mutation",async()=>{
+ const source=read("src/lib/orbitfs-customer-deployer.ts");
+ const helper=source.slice(source.indexOf("export async function confirmProviderMutation"),source.indexOf("async function verifyBasePatchPromotion")).replace("export ","").replace("submit:()=>Promise<unknown>,verify:()=>Promise<unknown>","submit,verify").replace("rejected:unknown","rejected");
+ const confirm=new Function(helper+";return confirmProviderMutation")();
+ let submissions=0,verified=0;
+ const lost=async()=>{submissions++;throw Error("Unexpected end of JSON input");};
+ await confirm(lost,async()=>{verified++;});
+ assert.equal(submissions,1);assert.equal(verified,1);
+ await assert.rejects(confirm(lost,async()=>{throw Error("Wrong production target");}));
+ assert.equal(submissions,2);
+});

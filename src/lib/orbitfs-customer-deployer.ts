@@ -728,6 +728,14 @@ async function verifyBasePatchDeployment(install:any,projectId:string,deployment
   if(String(deployment?.id||deployment?.uid||"")!==deploymentId||String(deployment?.projectId||"")!==projectId||String(deployment?.readyState||deployment?.state||"").toUpperCase()!=="READY")fail("Base deployment identity or readiness could not be verified",409,"BASE_PATCH_DEPLOYMENT_UNVERIFIED");
   return deployment;
 }
+export async function confirmProviderMutation(submit:()=>Promise<unknown>,verify:()=>Promise<unknown>){
+  // Never retry a mutation whose response was lost. The exact observed target
+  // is the source of truth, not the transport acknowledgement.
+  let rejected:unknown;
+  try{await submit();}catch(error){rejected=error;}
+  try{await verify();}catch(error){throw rejected||error;}
+}
+
 async function verifyBasePatchPromotion(install:any,projectId:string,deploymentId:string){
   for(let attempt=0;attempt<20;attempt++){
     if(await basePatchProduction(install,projectId)===deploymentId)return;
@@ -743,8 +751,7 @@ async function restoreBasePatchDeployment(install:any,expectedCurrentId:string,t
   await requireSystem("rollback");
   await markUpdateMutation();
   await heartbeatExecutionLease(currentExecutionLease()!);
-  await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
-  await verifyBasePatchPromotion(install,projectId,targetId);
+  await confirmProviderMutation(()=>vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})}),()=>verifyBasePatchPromotion(install,projectId,targetId));
   await ensureSelectedBaseVercelAliasOnDeployment(install,targetId);
   return await verifyBasePatchDeployment(install,projectId,targetId);
 }
@@ -846,8 +853,7 @@ async function applyBaseUpdatePatch(install:any,release:any,bundle:UpdateBundle,
   await progress!("promoting",{basePatchPhase:"promoting",basePatchDeploymentId:deploymentId});
   await heartbeatExecutionLease(lease!);
   promotionRequested=true;
-  await vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})});
-  await verifyBasePatchPromotion(install,projectId,deploymentId);
+  await confirmProviderMutation(()=>vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})}),()=>verifyBasePatchPromotion(install,projectId,deploymentId));
   const selectedBaseAlias=await ensureSelectedBaseVercelAliasOnDeployment(install,deploymentId);
   await progress!("verifying",{basePatchPhase:"promoted",basePatchDeploymentId:deploymentId});
   const productionUrl=selectedBaseAlias?`https://${selectedBaseAlias}`:await resolveProductionUrl({...install,vercel_deployment_id:deploymentId},ready);
@@ -1298,8 +1304,7 @@ async function applyEngineUpdatePayload(install:any,release:any,bundle:UpdateBun
   promotionRequested=true;
   // This is part of the customer's explicit authorized Update operation,
   // not an automatic build/commit deployment.
-  await vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})});
-  await verifyPromotedEngine(install,projectId,deploymentId);
+  await confirmProviderMutation(()=>vercelApi(String(install.auth_user_id),"/v10/projects/"+encodeURIComponent(projectId)+"/promote/"+encodeURIComponent(deploymentId),{method:"POST",body:JSON.stringify({})}),()=>verifyPromotedEngine(install,projectId,deploymentId));
   await rebindSelectedEngineVercelAlias(install,host,deploymentId,projectId);
   await signedEngineHealth(install,hostUrl!,projectId);
   const version=String(release.version),sourceCommit=String(bundle.sourceCommit||expectedSource(release)||""),sha256=String(release.checksum||release.sha256||"");
@@ -1406,8 +1411,7 @@ async function rollbackEngineUpdatePayload(install:any,previousDeploymentId:stri
   await requireSystem("rollback");
   await markUpdateMutation();
   await heartbeatExecutionLease(currentExecutionLease()!);
-  await vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})});
-  await verifyPromotedEngine(install,projectId,targetId);
+  await confirmProviderMutation(()=>vercelApi(String(install.auth_user_id),"/v9/projects/"+encodeURIComponent(projectId)+"/rollback/"+encodeURIComponent(targetId),{method:"POST",body:JSON.stringify({})}),()=>verifyPromotedEngine(install,projectId,targetId));
   await rebindSelectedEngineVercelAlias(install,host,targetId,projectId);
   await signedEngineHealth(install,hostUrl!,projectId);
   const restored={...checkpoint.previousEngine,deploymentId:targetId};
@@ -1879,9 +1883,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
       const baseChain=await releaseBaseMigrationChain(release);
       if(!baseChain||!baseChain.length)fail("Approved Base-targeted Update is missing its Base database package",409,"UPDATE_BASE_DATABASE_PACKAGE_MISSING");
     }
-    const previewMigrations=releaseHasDatabasePackageContract(release)
-      ?(await resolveUpdateDatabaseMigrations(release,bundle,engineComponents)).migrations
-      :validateDatabaseContract(bundle).filter(migration=>String(migration.component||"shared")==="shared"||components.includes(String(migration.component||"").toLowerCase()));
+    const previewMigrations=(await resolveUpdateDatabaseMigrations(release,bundle,releaseHasDatabasePackageContract(release)?engineComponents:components)).migrations;
     const applicableMigrations=previewMigrations;
     await event(install,"update.started","info",`Applying OrbitFS Update ${release.version} to the existing deployment`,{releaseId:release.id,components,checksum:parsed.artifactSha256,databaseMigrationCount:applicableMigrations.length,skippedComponents});
 
