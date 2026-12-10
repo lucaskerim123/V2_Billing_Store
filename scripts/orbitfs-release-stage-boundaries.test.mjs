@@ -1414,3 +1414,14 @@ test("promotion acknowledgement loss is settled by exact provider verification w
  await assert.rejects(confirm(lost,async()=>{throw Error("Wrong production target");}));
  assert.equal(submissions,2);
 });
+
+test("failed promotion with terminal failed candidate and verified prior inventory releases ownership",async()=>{
+ const f=restoredCombinedFixture(x=>{
+  x.local.detail.updateStagePlanVersion=1;x.local.detail.components=["base","mcp"];
+  x.local.detail.basePatchPhase="promoting";x.local.result=null;
+  x.candidates[0].readyState="ERROR";
+ });
+ const result=await f.run();
+ assert.equal(result.operation.state,"failed");
+ assert.equal(f.finished.length,1);
+});

@@ -90,8 +90,11 @@ function combinedInterruptedSubmissions(install:any,operationId:string,local:any
   // promotion after an operator restored it. A merely requested promotion
   // can still be in flight and is never inferred to be settled.
   const independentlyRestored=planned&&["promoted","committed"].includes(phase);
-  if(restored&&(!candidateId||(!independentlyRestored&&(restoration?.ok!==true||exact(restoration?.restoredDeploymentId)!==previousDeploymentId))))return null;
-  submissions.push({operationId,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId,componentGroup,restored,staged});
+  // A definitively failed/cancelled candidate cannot complete a pending promotion.
+  // READY candidates without a restoration receipt remain uncertain.
+  const failedPromotionCandidate=planned&&phase==="promoting"&&authority.reported_phase==="failed"&&Boolean(candidateId);
+  if(restored&&(!candidateId||(!independentlyRestored&&!failedPromotionCandidate&&(restoration?.ok!==true||exact(restoration?.restoredDeploymentId)!==previousDeploymentId))))return null;
+  submissions.push({operationId,installationId:claim.installationId,releaseId:claim.releaseId,projectId,previousDeploymentId,startedAt,candidateId,componentGroup,restored:restored&&(!failedPromotionCandidate||(restoration?.ok===true&&exact(restoration?.restoredDeploymentId)===previousDeploymentId)),staged});
  }
  return submissions;
 }
