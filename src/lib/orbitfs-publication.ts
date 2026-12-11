@@ -24,7 +24,7 @@ export async function assertCustomerPublicationReady(id:string,expectedType?:str
     const refs=releaseDatabasePackageReferences(release);
     const components=Array.isArray(manifest.components)?manifest.components.map((c:any)=>String(typeof c==="string"?c:c?.id||c?.component||"").toLowerCase()):[];
     const engine=components.filter((c:string)=>["engine-shared","mcp","apex","studio"].includes(c));
-    const required=releaseType==="base"?["base"]:engine.length?[...new Set(["engine-shared",...engine])]:[];
+    const required=releaseType==="base"?["base"]:[...(components.includes("base")?["base"]:[]),...(engine.length?[...new Set(["engine-shared",...engine])]:[])];
     if(required.some(c=>!refs.some(ref=>ref.component===c)))throw Object.assign(new Error("Approved release is missing required central database packages"),{status:409});
     if(refs.some(ref=>!required.includes(ref.component)))throw Object.assign(new Error("Release database packages exceed the approved component scope"),{status:409});
     for(const ref of refs)await resolveReleaseDatabasePackage(release,ref.component,{allowCandidate:true});
