@@ -121,7 +121,18 @@ export async function v2Acquire(lease:ExecutionLease,input:any){
 }
 export async function v2Settle(lease:ExecutionLease,action:string,extra:Record<string,unknown>){
  const identity=await v2LeaseIdentity(lease);
- return v2Json('/installations/operations',{method:'PATCH',body:JSON.stringify({...identity,action,...(lease.recoveryToken?{recoveryToken:lease.recoveryToken}:{}),...extra})},'deployer');
+ const result=await v2Json('/installations/operations',{method:'PATCH',body:JSON.stringify({...extra,...identity,action,...(lease.recoveryToken?{recoveryToken:lease.recoveryToken}:{})})},'deployer');
+ if(action==='restore_claim'&&(result.recovery_claimed!==true||result.authorized!==true||!lease.recoveryToken))v2Error('OPERATION_AUTHORITY_UNVERIFIED',503);
+ return result;
+}
+export async function v2OwnedOperation(installationId:string,licenseId:string,operationId:string){
+ if(!UUID.test(licenseId)||!UUID.test(operationId))v2Error('OPERATION_CONTEXT_REQUIRED',400);
+ const identity=await installationIdentity(installationId,licenseId);
+ const body=await v2Json('/installations/operations?'+new URLSearchParams({...identity,operationId}),{},'deployer');
+ const op=body.operation;
+ if(op?.operation_id!==operationId||op.license_id!==licenseId||op.installation_id!==installationId)v2Error('OPERATION_AUTHORITY_UNVERIFIED',503);
+ if(body.receipt&&(body.receipt.release_id!==op.release_id||body.receipt.phase!==op.reported_phase))v2Error('OPERATION_RECEIPT_UNVERIFIED',503);
+ return body;
 }
 async function exactRelease(id:string,role:Role='deployer'){
  const body=await v2Json('/releases/'+encodeURIComponent(id),{},role);
@@ -131,7 +142,11 @@ async function exactRelease(id:string,role:Role='deployer'){
 export async function v2Deployment(input:any,lease:ExecutionLease){
  const identity=await v2LeaseIdentity(lease);
  if(!lease.acquired||lease.releaseId!==String(input.releaseId)||lease.installationId!==String(input.installationId)||lease.licenseId!==String(input.licenseId))v2Error('OPERATION_IDENTITY_MISMATCH');
- const release=await exactRelease(String(input.releaseId)),phase=String(input.phase||'authorize'),action=String(input.action||'');
+ const phase=String(input.phase||'authorize'),action=String(input.action||'');
+ const owned=phase==='authorize'?null:await v2OwnedOperation(identity.installationId,identity.licenseId,identity.operationId);
+ const snapshot=owned?.operation?.authorization;
+ if(owned&&(!owned.operation.authorized_at||snapshot?.releaseId!==lease.releaseId||! /^[a-f0-9]{64}$/.test(String(snapshot.checksum))))v2Error('OPERATION_AUTHORITY_UNVERIFIED',403);
+ const release=phase==='authorize'?await exactRelease(String(input.releaseId)):{id:lease.releaseId,checksum:snapshot.checksum,version:snapshot.targetComponentVersions?.base??input.productVersion};
  if(!['deploy','redeploy','update','rollback'].includes(action))v2Error('V2_OPERATION_NOT_SUPPORTED');
  const payload:any={...identity,action,phase,releaseId:release.id,checksum:release.checksum,rollbackScope:input.rollbackScope??(action==='update'?'update':'base')};
  for(const key of ['channel','projectId','projectName','installedInventory','providerTargetReceiptVersion','updaterProtocol','initializationOnly','databaseProjectRef'])if(input[key]!=null&&phase==='authorize')payload[key]=input[key];
@@ -184,6 +199,7 @@ export async function v2Products(){
 export async function v2LegacyRequest(path:string,init:RequestInit={},role:Role='billing'):Promise<any>{
  const url=new URL(BASE+(path.startsWith('/api/v1/')?path.slice(7):path)),route=url.pathname.slice(7),method=String(init.method||'GET').toUpperCase();
  const body=typeof init.body==='string'?JSON.parse(init.body):{};
+ if(route==='/installations/operations'&&method==='GET'&&role==='deployer')return v2OwnedOperation(url.searchParams.get('installation_id')||'',url.searchParams.get('license_id')||'',url.searchParams.get('operation_id')||'');
  if(route==='/products'&&method==='GET')return v2Products();
  if(route==='/license'&&method==='GET'){
   const customer=url.searchParams.get('customer_external_id'),ids=(url.searchParams.get('license_ids')||'').split(',').filter(Boolean);

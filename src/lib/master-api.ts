@@ -174,7 +174,7 @@ export async function claimExecutionLease(input:any){
 export async function claimManualRestoration(lease:ExecutionLease,restorationPlan:Record<string,unknown>,expectedHeartbeatAt:string){
  if(!lease.recoveryToken||!lease.acquired||!lease.authorized)throw Object.assign(new Error("Exact stale operation identity is required"),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
  const operation=await operationRequest(lease,"restore_claim",{restorationPlan,expectedHeartbeatAt});
- if(operation?.authorization?.recoveryFence?.token!==lease.recoveryToken)throw Object.assign(new Error("License Manager did not confirm the restoration fence"),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
+ if(authorityVersion()==='v2'?operation?.authorization?.recoveryFenced!==true:operation?.authorization?.recoveryFence?.token!==lease.recoveryToken)throw Object.assign(new Error("License Manager did not confirm the restoration fence"),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
 }
 export async function heartbeatExecutionLease(lease:ExecutionLease){
   if(lease.acquired)await operationRequest(lease,"heartbeat");
