@@ -107,10 +107,14 @@ async function installationIdentity(installationId:string,licenseId?:string){
  if(!binding.data?.license_id||binding.data.admin_override===true||licenseId&&String(binding.data.license_id)!==licenseId)v2Error('INSTALLATION_IDENTITY_MISMATCH',403);
  return {installationId,licenseId:String(binding.data.license_id),customerExternalId:await customerNumber(String(i.auth_user_id))};
 }
+const boundIdentities=new WeakMap<ExecutionLease,{installationId:string;licenseId:string;customerExternalId:string;operationId:string}>();
+const lifecyclePlans=new WeakMap<ExecutionLease,any>();
 export async function v2LeaseIdentity(lease:ExecutionLease){
  if(!lease.licenseId||!lease.operationId)v2Error('OPERATION_CONTEXT_REQUIRED');
- const identity=await installationIdentity(lease.installationId,lease.licenseId);
- return {...identity,operationId:lease.operationId};
+ const existing=boundIdentities.get(lease);
+ if(existing){if(existing.installationId!==lease.installationId||existing.licenseId!==lease.licenseId||existing.operationId!==lease.operationId)v2Error('OPERATION_IDENTITY_MISMATCH');return existing;}
+ const identity={...await installationIdentity(lease.installationId,lease.licenseId),operationId:lease.operationId};
+ boundIdentities.set(lease,identity);return identity;
 }
 export async function v2Acquire(lease:ExecutionLease,input:any){
  const identity=await v2LeaseIdentity(lease);
@@ -273,4 +277,52 @@ export async function enforceV2AccountBinding(userId:string,licenseId:string,sta
  const expected=state==='terminated'?'revoked':state;
  if(result.license?.id!==licenseId||result.license.customer_external_id!==customer||result.license.storage_status!==expected)v2Error('ACCOUNT_ENFORCEMENT_RECEIPT_UNVERIFIED',502);
  return result;
+}
+
+export async function v2LifecycleState(installationId:string,licenseId:string){
+ const identity=await installationIdentity(installationId,licenseId);
+ const r=await v2Json('/installations/lifecycle?'+new URLSearchParams(identity),{},'deployer');
+ if(r.installation_id!==installationId||r.license_id!==licenseId)v2Error('LIFECYCLE_RECEIPT_UNVERIFIED',502);
+ return r;
+}
+export async function v2Lifecycle(input:any,lease:ExecutionLease,domain?:{mode:string;domain_name:string|null}){
+ const identity=await v2LeaseIdentity(lease);
+ const action=String(input.action),legacyPhase=String(input.phase),phase=legacyPhase==='waiting_license'?'completed':legacyPhase;
+ if(!lease.acquired||lease.kind!=='lifecycle'||lease.lifecycleAction!==action||identity.installationId!==String(input.installationId)||identity.licenseId!==String(input.licenseId)||!['authorize','completed','failed'].includes(phase))v2Error('OPERATION_IDENTITY_MISMATCH');
+ const payload:any={...identity,action,phase};
+ let plan=lifecyclePlans.get(lease);
+ if(phase==='authorize'){
+  if(domain)payload.domain=domain;
+ }else{
+  if(!plan){
+   const owned=await v2Json('/installations/operations?'+new URLSearchParams(identity),{},'deployer');
+   plan=owned.operation?.authorization?.v2LifecyclePlan;
+  }
+  if(!plan||plan.action!==action||!plan.projectId||!plan.deploymentId)v2Error('LIFECYCLE_AUTHORIZATION_MISMATCH');
+  if(phase==='failed'){
+   const code=String(input.result_code??input.errorCode??'LIFECYCLE_FAILED');
+   payload.result_code=/^(?:[A-Z][A-Z0-9_]{0,79}|OFS-[0-9]{4})$/.test(code)?code:'LIFECYCLE_FAILED';
+  }else if(action==='domain'){
+   const r=input.panel_domain;
+   if(!r||r.mode!==plan.domain?.mode||r.domain_name!==plan.domain?.domain_name||typeof r.verified!=='boolean'||typeof r.effective_url!=='string')v2Error('PANEL_DOMAIN_AUTHORIZATION_MISMATCH');
+   payload.result={projectId:plan.projectId,deploymentId:plan.deploymentId,providerSettled:true,verified:r.verified,effective_url:r.effective_url};
+  }else if(action==='base_reinstall'){
+   const r=input.result;
+   if(r?.previousProjectId!==plan.projectId||r?.baseProjectRemoved!==true||r?.runtimeLicenceCleared!==true||input.targetReleaseId!==plan.target?.id)v2Error('LIFECYCLE_PROVIDER_RECONCILIATION_REQUIRED');
+   payload.result={projectId:plan.projectId,deploymentId:plan.deploymentId,providerSettled:true,baseProjectRemoved:true,runtimeLicenceCleared:true,providerState:'removed'};
+  }else{
+   const removal=input.result?.removed?.panel;
+   if(removal?.projectId!==plan.projectId||!(removal.removed===true||removal.missing===true))v2Error('LIFECYCLE_PROVIDER_RECONCILIATION_REQUIRED');
+   payload.result={projectId:plan.projectId,deploymentId:plan.deploymentId,providerSettled:true,baseProjectRemoved:true,providerState:'removed'};
+  }
+ }
+ const r=await v2Json('/installations/lifecycle',{method:'POST',body:JSON.stringify(payload)},'deployer');
+ if(r.operation_id!==lease.operationId)v2Error('LIFECYCLE_RECEIPT_UNVERIFIED',502);
+ if(phase==='authorize'){
+  plan=r.plan;
+  if(r.authorized!==true||plan?.action!==action||!plan.projectId||!plan.deploymentId||plan.releaseLicense!==Boolean(input.releaseLicense)||input.projectId&&plan.projectId!==input.projectId||input.deploymentId&&plan.deploymentId!==input.deploymentId||action==='base_reinstall'&&(plan.target?.id!==input.targetReleaseId||plan.target?.version!==input.targetVersion||plan.target?.channel!==input.channel)||domain&&(plan.domain?.mode!==domain.mode||plan.domain?.domain_name!==domain.domain_name))v2Error('LIFECYCLE_AUTHORIZATION_MISMATCH',403);
+  lifecyclePlans.set(lease,plan);
+ }else if(r.recorded!==true||r.phase!==phase)v2Error('LIFECYCLE_RECEIPT_UNVERIFIED',502);
+ const baseReinstall=action==='base_reinstall'&&plan?.target?{installationId:identity.installationId,licenseId:identity.licenseId,targetReleaseId:plan.target.id,targetVersion:plan.target.version,channel:plan.target.channel}:null;
+ return {...r,operationId:identity.operationId,installation_id:identity.installationId,license_id:identity.licenseId,action,phase:legacyPhase,baseReinstall,...(action==='domain'&&phase==='completed'?{panel_domain:{...plan.domain,verified:payload.result.verified,effective_url:payload.result.effective_url,project_id:plan.projectId,deployment_id:plan.deploymentId}}:{})};
 }

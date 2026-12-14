@@ -1,4 +1,4 @@
-import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error} from '@/lib/authority-v2.server';
+import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error,v2Lifecycle,v2LifecycleState} from '@/lib/authority-v2.server';
 import {currentExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {notifyRecordedDeployment} from "@/lib/authoritative-deployment-notices";
 import {getMasterApiUrl} from "@/lib/license-master-config";
@@ -223,6 +223,7 @@ export async function masterInstallationDetails(installationId:string,licenseId?
 export async function masterInstallations(limit=250,currentOnly=false,status?:"released"){const value=Math.min(500,Math.max(1,Number(limit)||250));const qs=new URLSearchParams({limit:String(value)});if(currentOnly)qs.set("current_only","true");if(status)qs.set("status",status);return masterRequest(`/api/v1/installations?${qs.toString()}`,{method:"GET",cache:"no-store"},"deployer");}
 export async function masterInstallationControl(input:any){return masterRequest("/api/v1/installations/control",{method:"POST",body:JSON.stringify(input)},"deployer");}
 export async function masterInstallationPanelDomain(installationId:string,licenseId?:string|null){
+  if(authorityVersion()==='v2'){if(!licenseId)v2Error('LICENSE_BINDING_REQUIRED',403);return v2LifecycleState(installationId,licenseId);}
   const qs=new URLSearchParams({installation_id:String(installationId||"").trim()});
   if(licenseId)qs.set("license_id",String(licenseId).trim());
   return masterRequest(`/api/v1/installations/domain?${qs.toString()}`,{method:"GET",cache:"no-store"},"deployer");
@@ -231,7 +232,7 @@ async function domainOperationRequest(input:any,action:"authorize"|"record"){
   const lease=currentExecutionLease();
   if(!lease?.acquired||lease.kind!=="lifecycle"||lease.lifecycleAction!=="domain"||lease.installationId!==String(input.installation_id||"")||lease.licenseId!==String(input.license_id||""))throw Object.assign(new Error("Domain changes require the exact installation operation."),{status:409,code:"OPERATION_CONTEXT_REQUIRED"});
   if(action==="authorize")lease.authorizationAttempted=true;
-  const result=await masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action,operationId:lease.operationId})},"deployer");
+  const result=authorityVersion()==='v2'?await v2Lifecycle({...input,action:"domain",phase:action==="authorize"?"authorize":"completed",installationId:input.installation_id,licenseId:input.license_id,releaseLicense:false},lease,action==="authorize"?input.domain:undefined):await masterRequest("/api/v1/installations/domain",{method:"POST",body:JSON.stringify({...input,action,operationId:lease.operationId})},"deployer");
   if(result?.ok!==true||result.operationId!==lease.operationId||result.installation_id!==lease.installationId||String(result.license_id)!==lease.licenseId||(action==="authorize"&&result.authorized!==true))throw Object.assign(new Error("License Manager did not confirm the domain operation."),{status:503,code:"DOMAIN_OPERATION_UNVERIFIED"});
   if(action==="authorize")lease.authorized=true;
   else lease.reported=true;
@@ -245,7 +246,7 @@ export async function masterInstallationLifecycle(input:any){
   const mutation=!["plan","status"].includes(String(input.phase||"plan"));
   if(lease&&mutation&&(!lease.acquired||lease.kind!=="lifecycle"||lease.installationId!==String(input.installationId||"")||lease.licenseId!==String(input.licenseId||"")))throw Object.assign(new Error("Lifecycle request differs from the active operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   if(lease&&mutation&&input.phase==="authorize")lease.authorizationAttempted=true;
-  const result=await masterRequest("/api/v1/installations/lifecycle",{method:"POST",body:JSON.stringify({...input,...(lease&&mutation?{operationId:lease.operationId}:{})})},"deployer");
+  const result=authorityVersion()==='v2'?(mutation?(lease?await v2Lifecycle(input,lease):v2Error("OPERATION_CONTEXT_REQUIRED")):input.phase==="status"?await v2LifecycleState(String(input.installationId),String(input.licenseId)):v2Error("V2_LIFECYCLE_PLAN_REQUIRED")):await masterRequest("/api/v1/installations/lifecycle",{method:"POST",body:JSON.stringify({...input,...(lease&&mutation?{operationId:lease.operationId}:{})})},"deployer");
   if(lease&&mutation){
     if(result?.ok!==true||result.operationId!==lease.operationId||result.action!==input.action||result.phase!==input.phase||(input.phase==="authorize"&&result.authorized!==true))throw Object.assign(new Error("Lifecycle authority receipt was not confirmed."),{status:503,code:"LIFECYCLE_RECEIPT_UNVERIFIED"});
     if(input.phase==="authorize")lease.authorized=true;

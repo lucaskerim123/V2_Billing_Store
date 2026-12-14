@@ -215,7 +215,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       const domains=await projectDomains(install);
       const entry=domains.find((item:any)=>normalizeHost(item?.name)===domain&&!item?.redirect&&!item?.gitBranch&&!item?.customEnvironmentId);
       if(!entry)throw Object.assign(new Error("The selected address is not a production domain attached to this Vercel project."),{status:409,code:"BASE_DOMAIN_NOT_ATTACHED"});
-      await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId});
+      await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,projectId:install.vercel_project_id,deploymentId:install.vercel_deployment_id,domain:{mode:domain===generatedDomain(install)?"generated":domain.endsWith(".vercel.app")?"vercel":"custom",domain_name:domain===generatedDomain(install)?null:domain}});
       const generated=generatedDomain(install);
       const mode=domain===generated?"generated":domain.endsWith(".vercel.app")?"vercel":"custom";
       const dns=mode==="custom"?await customDomainDns(install,domain,entry):null;
@@ -235,7 +235,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
       const before=await projectDomains(install);
       const attached=before.find((item:any)=>normalizeHost(item?.name)===domain)||null;
       if(!attached)throw Object.assign(new Error("Save the custom domain to this Base project before verifying it."),{status:409,code:"BASE_CUSTOM_DOMAIN_NOT_ATTACHED"});
-      await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId});
+      await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,projectId:install.vercel_project_id,deploymentId:install.vercel_deployment_id,domain:{mode:"custom",domain_name:domain}});
       let verification:any=null;
       try{
         verification=await vercelApi(String(install.auth_user_id),`/v9/projects/${encodeURIComponent(String(install.vercel_project_id))}/domains/${encodeURIComponent(domain)}/verify`,{method:"POST"});
@@ -269,7 +269,7 @@ export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
     }
 
 
-    await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId});
+    await masterAuthorizeInstallationPanelDomain({installation_id:install.installation_id,license_id:licenseId,projectId:install.vercel_project_id,deploymentId:install.vercel_deployment_id,domain:{mode:mode,domain_name:mode==="generated"?null:requestedDomain}});
     const generated=generatedDomain(install);
 
     if(mode==="generated"){

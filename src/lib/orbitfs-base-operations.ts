@@ -1,3 +1,4 @@
+import {authorityVersion} from '@/lib/authority-v2.server';
 import {withExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {claimExecutionLease,heartbeatExecutionLease,finishExecutionLease} from "@/lib/master-api";
 import {vercelApi,initializeSupabaseDatabase} from "@/lib/orbitfs-deployment";
@@ -262,7 +263,7 @@ export async function runTrackedLifecycleMutation<T extends {installation:any}>(
   if(!licenseId)throw operationError("LICENSE_BINDING_REQUIRED","An authoritative licence binding is required.",409,false,String(operation.id));
   operation=await patchOperation(String(operation.id),{state:"authorising"});
   const result=await withExecutionLease(lease,async()=>{
-   await claimExecutionLease({action:"lifecycle",installationId:lease.installationId,licenseId,releaseId:fresh.release_id||"",lifecycleAction:action});
+   await claimExecutionLease({action:"lifecycle",installationId:lease.installationId,licenseId,releaseId:authorityVersion()==="v2"?(action==="base_reinstall"?input.options.targetReleaseId||"":""):fresh.release_id||"",lifecycleAction:action,releaseLicense:input.options.releaseLicense===true});
    return input.execute(fresh);
   });
   if(!lease.authorized||!lease.reported||!result.installation)throw operationError("LIFECYCLE_RECEIPT_REQUIRED","Lifecycle did not establish verified completion.",409,false,String(operation.id));
