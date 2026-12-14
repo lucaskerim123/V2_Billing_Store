@@ -1,3 +1,4 @@
+import {customerRuntimeAuthorityEnvironment} from '@/lib/authority-v2.server';
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {createHash,randomBytes} from "node:crypto";
 import {errorMessage} from "@/lib/error-message";
@@ -1001,9 +1002,8 @@ export async function configureVercel(install:any,releaseVersion?:string,panelUr
     // when provisioning the Shared Engine. Updating project env after the Base
     // deployment is already READY does not change that running deployment's env.
     ORBITFS_PANEL_URL:panelUrl||(await selectedBasePanelUrlForDeployment(install))||(`https://${String(install.vercel_project_name||"").trim().toLowerCase()}.vercel.app`),
-    ORBITFS_LICENSE_API_URL:ORBITFS_LICENSE_API_URL,
+    ...customerRuntimeAuthorityEnvironment(ORBITFS_LICENSE_API_URL,ORBITFS_SHARED_ENGINE_RELEASE_PROVIDER),
     ORBITFS_APP_VERSION:version||"unknown",
-    ORBITFS_ENGINE_RELEASE_PROVIDER:ORBITFS_SHARED_ENGINE_RELEASE_PROVIDER,
     ORBITFS_ENGINE_RELEASE_TIMEOUT_MS:ORBITFS_ENGINE_RELEASE_TIMEOUT_MS,
     ORBITFS_VERCEL_TIMEOUT_MS:ORBITFS_VERCEL_TIMEOUT_MS,
     ORBITFS_ENGINE_PROJECT_PREFIX:"orbitfs-engine",
@@ -1034,6 +1034,7 @@ export async function configureVercelUpdateIdentity(install:any,input:{version:s
   if(!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(channel))throw new Error("Invalid OrbitFS release channel");
   const vars:Record<string,string>={
     ORBITFS_RELEASE_CHANNEL:channel,
+    ...customerRuntimeAuthorityEnvironment(ORBITFS_LICENSE_API_URL,ORBITFS_SHARED_ENGINE_RELEASE_PROVIDER),
     ORBITFS_UPDATE_RELEASE_VERSION:String(input.version||"").trim(),
     ORBITFS_UPDATE_RELEASE_ID:String(input.releaseId||"").trim(),
     ORBITFS_UPDATE_RELEASE_SHA256:String(input.sha256||"").trim(),

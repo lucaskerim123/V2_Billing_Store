@@ -375,3 +375,16 @@ export async function v2CustomerLicenseControl(userId:string,licenseId:string,ac
  if(result.activation_id!==matches[0].id||result.status!=='released'||result.provider_changed!==false)v2Error('INSTALLATION_RELEASE_UNVERIFIED',502);
  return result;
 }
+
+/** Customer runtime cutover is separate from Billing's machine API selection.
+ * Pass only a public verification key, never machine keys or signing secrets.
+ * Called inside the existing manual, authorized customer deployment flow. */
+export function customerRuntimeAuthorityEnvironment(legacyLicenseUrl:string,legacyUpdaterUrl:string):Record<string,string>{
+ const version=String(process.env.ORBITFS_CUSTOMER_RUNTIME_API_VERSION||'v1').trim();
+ if(version!=='v1'&&version!=='v2')v2Error('CUSTOMER_RUNTIME_API_VERSION_INVALID',503);
+ if(version==='v1')return {ORBITFS_AUTHORITY_API_VERSION:'v1',ORBITFS_LICENSE_API_URL:legacyLicenseUrl,ORBITFS_ENGINE_RELEASE_PROVIDER:legacyUpdaterUrl};
+ if(authorityVersion()!=='v2')v2Error('CUSTOMER_RUNTIME_CUTOVER_REQUIRES_V2_AUTHORITY',503);
+ const publicKey=String(process.env.ORBITFS_V2_MAINTENANCE_PUBLIC_KEY||'').trim();
+ if(!publicKey||!publicKey.includes('-----BEGIN PUBLIC KEY-----')||publicKey.includes('PRIVATE KEY'))v2Error('MAINTENANCE_PUBLIC_KEY_REQUIRED',503);
+ return {ORBITFS_AUTHORITY_API_VERSION:'v2',ORBITFS_LICENSE_API_URL:v2Base()+'/runtime',ORBITFS_ENGINE_RELEASE_PROVIDER:v2Base()+'/updater',ORBITFS_V2_MAINTENANCE_PUBLIC_KEY:publicKey};
+}
