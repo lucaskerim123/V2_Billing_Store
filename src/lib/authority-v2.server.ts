@@ -47,7 +47,7 @@ export async function v2Health(){
  if(state.service!=='license-manager'||state.source!=='main'||state.database!=='reachable')v2Error('V2_HEALTH_UNVERIFIED',503);
  const cap=(key:string)=>state.capabilities?.[key]?.available===true;
  const maintenance=state.maintenance?.active===true||state.legacy_handover_mode===true||state.handover_target!=null;
- const authority={system_enabled:state.api_enabled===true&&!maintenance,licensing_enabled:cap('licensing')&&cap('issuance'),maintenance_mode:maintenance,release_system_enabled:cap('releases'),deployment_enabled:cap('base_deployment')||cap('update_deployment')||cap('rollback'),base_deployment_enabled:cap('base_deployment'),update_deployment_enabled:cap('update_deployment'),rollback_enabled:cap('rollback')};
+ const authority={system_enabled:state.api_enabled===true&&!maintenance&&(cap('licensing')||cap('issuance')||cap('releases')||cap('base_deployment')||cap('update_deployment')||cap('rollback')),licensing_enabled:cap('licensing')&&cap('issuance'),maintenance_mode:maintenance,release_system_enabled:cap('releases'),deployment_enabled:cap('base_deployment')||cap('update_deployment')||cap('rollback'),base_deployment_enabled:cap('base_deployment'),update_deployment_enabled:cap('update_deployment'),rollback_enabled:cap('rollback')};
  return {...state,reachable:true,authority,external_authority_online:authority.system_enabled,licensing_enabled:authority.licensing_enabled,maintenance_mode:maintenance,capabilities:{releases:authority.release_system_enabled,deployment:authority.deployment_enabled}};
 }
 export async function reportV2Health(status:'healthy'|'degraded'|'unavailable'){
@@ -229,4 +229,16 @@ export async function grantPaidComponents(licenseId:string,customer:string,refer
 export async function customerV2ChannelAccess(userId:string,licenseId:string){
  const customer=await customerNumber(userId);
  return v2Json('/release-channels/access?'+new URLSearchParams({license_id:licenseId,customer_external_id:customer}));
+}
+export async function customerV2BaseLicenses(userId:string){
+ const customer=await customerNumber(userId);
+ const rows=(await v2Licenses(customer)).licenses.filter((row:any)=>row.storage_product==='orbitfs_base');
+ return {customer,licenses:rows};
+}
+export async function customerV2ChannelChange(userId:string,action:'request'|'join'|'leave',channel:string,details?:{use_case:string;environment:string;notes:string},licenseId?:string){
+ const {customer,licenses}=await customerV2BaseLicenses(userId);
+ const eligible=licenses.filter((row:any)=>action==='leave'||row.storage_status==='active'&&(!row.expires_at||Date.parse(row.expires_at)>Date.now()));
+ const selected=licenseId?eligible.find((row:any)=>row.id===licenseId):eligible.length===1?eligible[0]:null;
+ if(!selected)v2Error(eligible.length>1?'EXACT_BASE_LICENSE_REQUIRED':'ACTIVE_BASE_LICENSE_REQUIRED',409);
+ return v2Json('/release-channels/access',{method:'POST',body:JSON.stringify({license_id:selected.id,customer_external_id:customer,channel,action,reason:'Authenticated customer channel '+action,...(action==='request'?details:{})})});
 }

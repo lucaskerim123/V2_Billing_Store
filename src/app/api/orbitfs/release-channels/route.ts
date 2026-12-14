@@ -1,3 +1,4 @@
+import {authorityVersion,customerV2BaseLicenses,customerV2ChannelAccess,customerV2ChannelChange} from '@/lib/authority-v2.server';
 import {licenseDb} from "@/lib/license-api";
 import {masterRequest} from "@/lib/master-api";
 import {httpError,requireOrbitUser} from "@/lib/orbitfs-deployment";
@@ -17,6 +18,11 @@ export async function GET(req:Request){
   try{
     const {user}=await requireOrbitUser(req);
     const channelResult=await masterRequest("/api/v1/release-channels?include_disabled=false",{method:"GET",cache:"no-store"},"billing");
+    if(authorityVersion()==='v2'){
+      const {licenses}=await customerV2BaseLicenses(user.id);
+      const snapshots=await Promise.all(licenses.map((license:any)=>customerV2ChannelAccess(user.id,String(license.id))));
+      return Response.json({channels:channelResult.channels||[],requests:snapshots.flatMap(r=>r.requests||[]),access:snapshots.flatMap(r=>r.access||[]),licenses:licenses.map((r:any)=>({id:r.id,status:r.status,storage_status:r.storage_status})),authority:'license_manager'},{headers:{'cache-control':'no-store'}});
+    }
     const customerReference=await billingCustomerReference(user.id);
     async function snapshot(action:"list_requests"|"list_access"){
       try{
@@ -58,7 +64,7 @@ export async function POST(req:Request){
       :undefined;
     if(action==="request"&&!requestDetails?.use_case)throw Object.assign(new Error("Tell us what you want to test in this channel"),{status:400});
     if(action==="request"&&!requestDetails?.environment)throw Object.assign(new Error("Choose the environment you plan to use"),{status:400});
-    const result=await masterRequest("/api/v1/release-channels/access",{
+    const result=authorityVersion()==='v2'?await customerV2ChannelChange(user.id,action as 'request'|'join'|'leave',channel,requestDetails,typeof body.licenseId==='string'?body.licenseId:undefined):await masterRequest("/api/v1/release-channels/access",{
       method:"POST",
       body:JSON.stringify({
         action:action==="leave"?"revoke":action,
