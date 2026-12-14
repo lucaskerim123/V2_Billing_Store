@@ -1,3 +1,4 @@
+import {authorityVersion,enforceV2AccountBinding} from '@/lib/authority-v2.server';
 import {licenseDb} from "@/lib/license-api";
 import {masterControl} from "@/lib/master-api";
 import {licenseControlForAccountEnforcement,normalizeAccountEnforcementState,type CanonicalAccountEnforcementState} from "@/lib/account-enforcement-state";
@@ -49,7 +50,12 @@ export async function syncAccountEnforcementNow(input:{
       const control:any={action:plan.action,actorRef:input.actorRef};
       if("scope" in plan)control.scope=plan.scope;
       if("reason" in plan)control.reason=plan.reason;
-      const remote=await masterControl(licenseId,control);
+      if(authorityVersion()==='v2'){
+        const pending=await db.from('license_enforcement_queue').select('id').eq('binding_id',bindingId).eq('source','account_enforcement').eq('action',plan.queueAction).in('state',['queued','running']).limit(1);
+        if(pending.error)throw pending.error;
+        if(!pending.data?.length){skipped.push({bindingId,licenseId,reason:'no_pending_account_enforcement'});continue;}
+      }
+      const remote=authorityVersion()==='v2'?await enforceV2AccountBinding(authUserId,licenseId,state,String(input.reason||'')):await masterControl(licenseId,control);
       const confirmed=storageStatus(remote,plan.expectedStorageStatus);
       if(confirmed!==plan.expectedStorageStatus){
         throw new Error("License Manager returned storage state "+confirmed+" while Billing expected "+plan.expectedStorageStatus);

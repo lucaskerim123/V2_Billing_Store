@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+test('V2 enforcement uses account queue and latest local state, not generic licence control',()=>{const sync=read('src/lib/account-enforcement-sync.ts'),client=read('src/lib/authority-v2.server.ts'),reconcile=read('src/lib/license-master-reconcile.ts');assert.match(sync,/no_pending_account_enforcement/);assert.match(client,/ACCOUNT_ENFORCEMENT_STATE_CHANGED/);assert.match(client,/ACCOUNT_ENFORCEMENT_RECEIPT_UNVERIFIED/);assert.match(reconcile,/Account enforcement queue is stale/);});

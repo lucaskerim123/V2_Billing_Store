@@ -1,3 +1,4 @@
+import {authorityVersion,enforceV2AccountBinding} from '@/lib/authority-v2.server';
 import {licenseDb} from "@/lib/license-api";
 import {masterControl,masterIssue,masterLicenses,masterProducts} from "@/lib/master-api";
 import {syncPaidOrderToLicenseMaster} from "@/lib/license-master-sync";
@@ -67,6 +68,25 @@ export async function reconcileLicenseMaster(limit=MAX_BATCH){
    const desired=String(binding.desired_state||"").toLowerCase(),remote=String(binding.remote_state||"").toLowerCase(),product=productOf(binding);
    if(accountEnforcementRemoteSatisfied(binding)){const now=new Date().toISOString();await db.from("license_bindings").update({last_synced_at:now,last_sync_error:null,updated_at:now}).eq("id",bindingId);results.push({kind:"binding",bindingId,licenseId:binding.license_id||null,desired,remoteState:remote,status:"account_termination_confirmed"});continue}
    if(remote===desired&&!binding.last_sync_error)continue;
+   if(authorityVersion()==='v2'&&binding.license_id){
+    const queue=await db.from('license_enforcement_queue').select('id,action,reason').eq('binding_id',bindingId).eq('source','account_enforcement').in('state',['queued','running']);
+    if(queue.error)throw queue.error;
+    if(queue.data?.length){
+     const stateResult=await db.rpc('account_enforcement_status',{target_user:binding.auth_user_id});
+     if(stateResult.error)throw stateResult.error;
+     const state=stateResult.data?.state==='banned'?'terminated':stateResult.data?.state;
+     if(!['active','suspended','terminated'].includes(state))throw new Error('Account state is not verified');
+     const expectedAction=state==='active'?'unblock':'block';
+     if(!queue.data.some((q:any)=>q.action===expectedAction))throw new Error('Account enforcement queue is stale; manual reconciliation required');
+     const result=await enforceV2AccountBinding(String(binding.auth_user_id),String(binding.license_id),state,stateResult.data?.reason||'Account enforcement reconciliation');
+     const confirmed=result.license.storage_status,now=new Date().toISOString();
+     const write=await db.from('license_bindings').update({remote_state:confirmed,last_synced_at:now,last_sync_error:null,updated_at:now}).eq('id',bindingId);
+     if(write.error)throw write.error;
+     const cleared=await db.from('license_enforcement_queue').update({state:'cancelled',finished_at:now,last_error:null}).in('id',queue.data.filter((q:any)=>q.action===expectedAction).map((q:any)=>q.id)).in('state',['queued','running']);
+     if(cleared.error)throw cleared.error;
+     results.push({kind:'binding',bindingId,licenseId:binding.license_id,desired,remoteState:confirmed,status:'account_enforcement_confirmed'});continue;
+    }
+   }
    if(remote===desired&&binding.last_sync_error&&binding.license_id){
     const reason=String(binding.suspension_reason||"").trim();
     const confirmationInput=desired==="active"?{action:"activate",actorRef:"billing_store_reconciliation_retry"}:desired==="suspended"?(reason.toLowerCase().startsWith("account_enforcement:")?{action:"suspend",scope:"account",reason,actorRef:"billing_store_reconciliation_retry"}:{action:"restrict",reason,actorRef:"billing_store_reconciliation_retry"}):desired==="revoked"?{action:"terminate",actorRef:"billing_store_reconciliation_retry"}:null;

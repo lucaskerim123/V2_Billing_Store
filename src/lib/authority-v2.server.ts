@@ -16,7 +16,7 @@ function credential(role:Role){
  if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
  return token;
 }
-const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/commerce)?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/artifact)?)?|installations(?:\/(?:operations|control|lifecycle))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
+const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/(?:commerce|account-enforcement))?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/artifact)?)?|installations(?:\/(?:operations|control|lifecycle))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
 async function request(path:string,init:RequestInit={},role:Role='billing'){
  if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
  const u=new URL(BASE+path);
@@ -241,4 +241,20 @@ export async function customerV2ChannelChange(userId:string,action:'request'|'jo
  const selected=licenseId?eligible.find((row:any)=>row.id===licenseId):eligible.length===1?eligible[0]:null;
  if(!selected)v2Error(eligible.length>1?'EXACT_BASE_LICENSE_REQUIRED':'ACTIVE_BASE_LICENSE_REQUIRED',409);
  return v2Json('/release-channels/access',{method:'POST',body:JSON.stringify({license_id:selected.id,customer_external_id:customer,channel,action,reason:'Authenticated customer channel '+action,...(action==='request'?details:{})})});
+}
+
+export async function enforceV2AccountBinding(userId:string,licenseId:string,state:'active'|'suspended'|'terminated',reason:string){
+ const db=licenseDb(),customer=await customerNumber(userId);
+ const binding=await db.from('license_bindings').select('id,admin_override,api_source').eq('auth_user_id',userId).eq('license_id',licenseId).is('archived_at',null).limit(2);
+ if(binding.error)throw binding.error;
+ if(!binding.data?.length||binding.data.some(row=>row.admin_override===true||row.api_source==='website'))v2Error('LICENSE_SCOPE_MISMATCH',403);
+ // Re-read account state immediately before calling central enforcement. Never use a stale desired-state retry to restore an account.
+ const current=await db.rpc('account_enforcement_status',{target_user:userId});
+ if(current.error)throw current.error;
+ const actual=current.data?.state==='banned'?'terminated':current.data?.state;
+ if(actual!==state)v2Error('ACCOUNT_ENFORCEMENT_STATE_CHANGED',409);
+ const result=await v2Json('/licenses/'+encodeURIComponent(licenseId)+'/account-enforcement',{method:'POST',body:JSON.stringify({customer_external_id:customer,state,reason:(reason.trim()||'Authenticated Billing account enforcement').slice(0,500)})});
+ const expected=state==='terminated'?'revoked':state;
+ if(result.license?.id!==licenseId||result.license.customer_external_id!==customer||result.license.storage_status!==expected)v2Error('ACCOUNT_ENFORCEMENT_RECEIPT_UNVERIFIED',502);
+ return result;
 }
