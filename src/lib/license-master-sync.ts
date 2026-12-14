@@ -170,7 +170,7 @@ export async function syncPaidOrderToLicenseMaster(orderId:string,options:{manua
   // licences.read permission; only base/component products need this snapshot
   // to find an existing base licence.
   const needsBaseSnapshot=licensedItems.some((item:any)=>["base","component"].includes(productStrategy(String(item.license_product_key||""))));
-  const remoteSnapshot=needsBaseSnapshot?await masterLicenses():{licenses:[]};
+  const remoteSnapshot=needsBaseSnapshot?await masterLicenses("billing",customerNumber):{licenses:[]};
   const remoteLicenseEntries: [string,string][] = (
     Array.isArray(remoteSnapshot?.licenses) ? remoteSnapshot.licenses : []
   ).map((license:any):[string,string]=>[

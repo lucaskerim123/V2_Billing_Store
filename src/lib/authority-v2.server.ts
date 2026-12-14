@@ -1,0 +1,221 @@
+import {currentExecutionLease,type ExecutionLease} from '@/lib/orbitfs-execution-context';
+import {licenseDb} from '@/lib/license-api';
+import {createHash} from 'node:crypto';
+const BASE='https://incendiarynetworks.cc/api/v2';
+const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export type Role='billing'|'deployer';
+export function authorityVersion(): 'v1'|'v2' {
+ const v=String(process.env.ORBITFS_AUTHORITY_API_VERSION||'v1').trim();
+ if(v!=='v1'&&v!=='v2')throw Error('Invalid authority API version');
+ return v;
+}
+export function v2Error(code:string,status=409):never{throw Object.assign(new Error(code),{code,status});}
+export function v2Base(){return BASE;}
+function credential(role:Role){
+ const token=String(role==='deployer'?process.env.LICENSE_MASTER_V2_DEPLOYER_TOKEN||'':process.env.LICENSE_MASTER_V2_BILLING_TOKEN||'').trim();
+ if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
+ return token;
+}
+const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/commerce)?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/artifact)?)?|installations(?:\/(?:operations|control|lifecycle))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
+async function request(path:string,init:RequestInit={},role:Role='billing'){
+ if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
+ const u=new URL(BASE+path);
+ if(u.origin!=='https://incendiarynetworks.cc'||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
+ const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
+ if(init.body)headers.set('content-type','application/json');
+ const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
+ return fetch(u,{method:init.method||'GET',body:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal??AbortSignal.timeout(timeout)});
+}
+async function failure(response:Response):Promise<never>{
+ const body=await response.json().catch(()=>null),code=typeof body?.code==='string'&&/^(?:[A-Z][A-Z0-9_]{0,79}|OFS-[0-9]{4})$/.test(body.code)?body.code:'V2_AUTHORITY_UNAVAILABLE';
+ const requestId=typeof body?.request_id==='string'&&UUID.test(body.request_id)?body.request_id:null;
+ throw Object.assign(new Error(code+' (HTTP '+response.status+')'+(requestId?' request '+requestId:'')),{code,status:response.status,requestId});
+}
+export async function v2Json(path:string,init:RequestInit={},role:Role='billing'):Promise<any>{
+ const response=await request(path,init,role);if(!response.ok)return failure(response);
+ const body=await response.json().catch(()=>null);
+ if(body?.ok!==true||body.api_version!=='v2')v2Error('V2_RESPONSE_UNVERIFIED',502);
+ return body;
+}
+export async function v2Connection(role:Role='billing'){
+ const body=await v2Json('/connections',{},role),connection=body.connection;
+ if(body.source!=='main'||connection?.authority_url!==BASE||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes))v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
+ return connection;
+}
+export async function v2Health(){
+ const state=await v2Json('/health');
+ if(state.service!=='license-manager'||state.source!=='main'||state.database!=='reachable')v2Error('V2_HEALTH_UNVERIFIED',503);
+ const cap=(key:string)=>state.capabilities?.[key]?.available===true;
+ const maintenance=state.maintenance?.active===true||state.legacy_handover_mode===true||state.handover_target!=null;
+ const authority={system_enabled:state.api_enabled===true&&!maintenance,licensing_enabled:cap('licensing')&&cap('issuance'),maintenance_mode:maintenance,release_system_enabled:cap('releases'),deployment_enabled:cap('base_deployment')||cap('update_deployment')||cap('rollback'),base_deployment_enabled:cap('base_deployment'),update_deployment_enabled:cap('update_deployment'),rollback_enabled:cap('rollback')};
+ return {...state,reachable:true,authority,external_authority_online:authority.system_enabled,licensing_enabled:authority.licensing_enabled,maintenance_mode:maintenance,capabilities:{releases:authority.release_system_enabled,deployment:authority.deployment_enabled}};
+}
+export async function reportV2Health(status:'healthy'|'degraded'|'unavailable'){
+ try{await v2Json('/health',{method:'POST',body:JSON.stringify({status})});}catch{/* Observations are not authorization. */}
+}
+async function paged(path:string,key:string,role:Role='billing'){
+ const url=new URL(BASE+path);url.searchParams.set('limit','100');
+ const out:any[]=[];let cursor:string|null=null;const seen=new Set<string>();
+ for(let i=0;i<100;i++){
+  if(cursor)url.searchParams.set('after',cursor);
+  const r=await v2Json(url.pathname.slice(7)+url.search,{},role);
+  if(!Array.isArray(r[key]))v2Error('V2_LIST_UNVERIFIED',502);
+  out.push(...r[key]);cursor=r.next_cursor??null;
+  if(!cursor)return out;
+  if(seen.has(cursor))v2Error('V2_CURSOR_INVALID',502);seen.add(cursor);
+ }
+ v2Error('V2_PAGINATION_LIMIT',503);
+}
+export function legacyLicense(row:any){
+ return {...row,product:row.storage_product,product_code:row.storage_product,canonical_status:row.status,metadata:{license_policy:{components:row.components,features:row.features,max_installations:row.max_installations}}};
+}
+export async function v2Licenses(customer:string,ids:string[]=[]){
+ if(!customer.trim())v2Error('CUSTOMER_SCOPE_REQUIRED',400);
+ const q=new URLSearchParams({customer_external_id:customer});
+ const rows=await paged('/licenses?'+q,'licenses');
+ const wanted=new Set(ids);
+ return {ok:true,api_version:'v2',licenses:rows.filter(row=>!wanted.size||wanted.has(String(row.id))).map(legacyLicense)};
+}
+export async function allBillingV2Licenses(ids:string[]=[]){
+ // Administrative reconciliation enumerates only Billing's own customers. No unrestricted technical listing.
+ const db=licenseDb(),numbers=new Set<string>();
+ for(let offset=0;offset<10000;offset+=100){
+  const r=await db.from('customers').select('customer_number').order('id').range(offset,offset+99);
+  if(r.error)throw r.error;
+  for(const row of r.data||[])if(row.customer_number)numbers.add(String(row.customer_number));
+  if((r.data||[]).length<100)break;
+  if(offset===9900)v2Error('CUSTOMER_SCOPE_LIMIT',503);
+ }
+ const licenses:any[]=[];
+ for(const number of numbers)licenses.push(...(await v2Licenses(number,ids)).licenses);
+ return {ok:true,api_version:'v2',licenses};
+}
+async function customerNumber(userId:string){
+ if(!UUID.test(userId))v2Error('CUSTOMER_IDENTITY_REQUIRED',403);
+ const result=await licenseDb().from('customers').select('customer_number').or('auth_user_id.eq.'+userId+',user_id.eq.'+userId).limit(2);
+ if(result.error)throw result.error;
+ if(result.data?.length!==1||!result.data[0]?.customer_number)v2Error('CUSTOMER_REFERENCE_REQUIRED',403);
+ return String(result.data[0].customer_number);
+}
+async function installationIdentity(installationId:string,licenseId?:string){
+ const db=licenseDb(),q=await db.from('orbitfs_installations').select('installation_id,auth_user_id,license_binding_id').eq('installation_id',installationId).limit(2);
+ if(q.error)throw q.error;
+ if(q.data?.length!==1)v2Error('INSTALLATION_IDENTITY_REQUIRED',403);
+ const i=q.data[0];
+ const binding=await db.from('license_bindings').select('license_id,auth_user_id,admin_override').eq('id',i.license_binding_id).eq('auth_user_id',i.auth_user_id).is('archived_at',null).maybeSingle();
+ if(binding.error)throw binding.error;
+ if(!binding.data?.license_id||binding.data.admin_override===true||licenseId&&String(binding.data.license_id)!==licenseId)v2Error('INSTALLATION_IDENTITY_MISMATCH',403);
+ return {installationId,licenseId:String(binding.data.license_id),customerExternalId:await customerNumber(String(i.auth_user_id))};
+}
+export async function v2LeaseIdentity(lease:ExecutionLease){
+ if(!lease.licenseId||!lease.operationId)v2Error('OPERATION_CONTEXT_REQUIRED');
+ const identity=await installationIdentity(lease.installationId,lease.licenseId);
+ return {...identity,operationId:lease.operationId};
+}
+export async function v2Acquire(lease:ExecutionLease,input:any){
+ const identity=await v2LeaseIdentity(lease);
+ const action=String(input.action||'');
+ if(!['deploy','redeploy','update','rollback','lifecycle'].includes(action))v2Error('V2_OPERATION_NOT_SUPPORTED');
+ const scope=input.rollbackScope??(action==='update'?'update':'base');
+ return v2Json('/installations/operations',{method:'POST',body:JSON.stringify({...identity,action,rollbackScope:scope,...(lease.releaseId?{releaseId:lease.releaseId}:{}),...(action==='lifecycle'?{lifecycleAction:lease.lifecycleAction,releaseLicense:input.releaseLicense===true}:{}),manualAction:true,manualRequestId:lease.operationId,reason:'Explicit authenticated Billing installation operation'})},'deployer');
+}
+export async function v2Settle(lease:ExecutionLease,action:string,extra:Record<string,unknown>){
+ const identity=await v2LeaseIdentity(lease);
+ return v2Json('/installations/operations',{method:'PATCH',body:JSON.stringify({...identity,action,...(lease.recoveryToken?{recoveryToken:lease.recoveryToken}:{}),...extra})},'deployer');
+}
+async function exactRelease(id:string,role:Role='deployer'){
+ const body=await v2Json('/releases/'+encodeURIComponent(id),{},role);
+ if(body.release?.id!==id||!body.release.exactly_validated||!/^[a-f0-9]{64}$/.test(body.release.checksum))v2Error('RELEASE_AUTHORITY_UNVERIFIED',403);
+ return body.release;
+}
+export async function v2Deployment(input:any,lease:ExecutionLease){
+ const identity=await v2LeaseIdentity(lease);
+ if(!lease.acquired||lease.releaseId!==String(input.releaseId)||lease.installationId!==String(input.installationId)||lease.licenseId!==String(input.licenseId))v2Error('OPERATION_IDENTITY_MISMATCH');
+ const release=await exactRelease(String(input.releaseId)),phase=String(input.phase||'authorize'),action=String(input.action||'');
+ if(!['deploy','redeploy','update','rollback'].includes(action))v2Error('V2_OPERATION_NOT_SUPPORTED');
+ const payload:any={...identity,action,phase,releaseId:release.id,checksum:release.checksum,rollbackScope:input.rollbackScope??(action==='update'?'update':'base')};
+ for(const key of ['channel','projectId','projectName','installedInventory','providerTargetReceiptVersion','updaterProtocol','initializationOnly','databaseProjectRef'])if(input[key]!=null&&phase==='authorize')payload[key]=input[key];
+ if(phase==='completed'){
+  for(const key of ['channel','projectId','projectName','deploymentId','deploymentUrl','providerTargets'])if(input[key]!=null)payload[key]=input[key];
+  // Initial Base completion has an exact authorized version, not caller-invented targets.
+  const supplied=input.componentState??input.components;
+  payload.componentState=supplied&&typeof supplied==='object'?Object.fromEntries(Object.entries(supplied).map(([key,value]:[string,any])=>[key,{version:String(value?.version||''),status:'installed'}])):payload.rollbackScope==='base'?{base:{version:release.version,status:'installed'}}:null;
+  if(!payload.componentState)v2Error('COMPONENT_RECEIPT_REQUIRED');
+ }else if(phase==='failed'){
+  const code=String(input.errorCode||input.resultCode||'OFS-9001');
+  payload.resultCode=/^(?:[A-Z][A-Z0-9_]{0,79}|OFS-[0-9]{4})$/.test(code)?code:'OFS-9001';
+ }
+ const result=await v2Json('/deployment',{method:'POST',body:JSON.stringify(payload)},'deployer');
+ if(result.operation_id!==lease.operationId)v2Error('OPERATION_RECEIPT_UNVERIFIED',502);
+ if(phase!=='authorize')return {...result,release:{id:release.id,version:release.version,artifactSha256:release.checksum}};
+ return result;
+}
+export async function v2Artifact(id:string){
+ const lease=currentExecutionLease();
+ if(!lease?.acquired||!lease.authorized||lease.releaseId!==id)v2Error('OPERATION_AUTHORITY_REQUIRED',403);
+ const identity=await v2LeaseIdentity(lease),release=await exactRelease(id);
+ const response=await request('/releases/'+encodeURIComponent(id)+'/artifact?'+new URLSearchParams(identity),{},'deployer');
+ if(!response.ok)return failure(response);
+ const bytes=Buffer.from(await response.arrayBuffer());
+ if(response.headers.get('x-api-version')!=='v2'||response.headers.get('x-orbitfs-sha256')!==release.checksum||createHash('sha256').update(bytes).digest('hex')!==release.checksum)v2Error('ARTIFACT_CHECKSUM_MISMATCH',422);
+ return {bytes,contentType:response.headers.get('content-type')||'application/octet-stream',contentDisposition:response.headers.get('content-disposition')};
+}
+export async function v2DatabasePackage(id:string,releaseId?:string){
+ const lease=currentExecutionLease();
+ if(!lease?.acquired||!lease.authorized||!lease.releaseId||releaseId&&lease.releaseId!==releaseId)v2Error('RELEASE_OPERATION_REQUIRED',403);
+ const identity=await v2LeaseIdentity(lease);
+ const r=await v2Json('/database-packages/'+encodeURIComponent(id)+'?'+new URLSearchParams({...identity,release_id:lease.releaseId}),{},'deployer');
+ if(r.operation_id!==lease.operationId||r.release_id!==lease.releaseId||r.package?.id!==id)v2Error('DATABASE_PACKAGE_RELEASE_MISMATCH',403);
+ return r;
+}
+export async function v2ReleaseAction(id:string,action:string,reason:string,extra:Record<string,unknown>={}){
+ const release=await exactRelease(id,'billing');
+ if(release.release_type!=='update')v2Error('BASE_RELEASE_CONTROLLED_BY_LICENSE_MANAGER',403);
+ if(!['final_approve','final_reject','publish','republish','presentation','revise'].includes(action))v2Error('TECHNICAL_RELEASE_ACTION_REQUIRED',403);
+ if(!reason.trim()||reason.length>500||!/^[a-f0-9]{64}$/.test(release.fingerprint))v2Error('RELEASE_REVIEW_REQUIRED');
+ return v2Json('/releases/'+id,{method:'POST',body:JSON.stringify({...extra,action,reason,fingerprint:release.fingerprint})});
+}
+export async function v2Products(){
+ const body=await v2Json('/products');
+ const entries=[...(body.products||[]),...(body.components||[])];
+ return {...body,products:entries.map((r:any)=>({...r,slug:r.storage_slug,code:r.storage_slug,product_code:r.storage_slug,validation_policy:{license_strategy:r.kind==='component'?'component':entries.some((c:any)=>c.parent_product===r.product)?'base':'standalone',...(r.parent_product?{base_product_key:r.parent_product==='orbitfs'?'orbitfs_base':r.parent_product}:{})}}))};
+}
+export async function v2LegacyRequest(path:string,init:RequestInit={},role:Role='billing'):Promise<any>{
+ const url=new URL(BASE+(path.startsWith('/api/v1/')?path.slice(7):path)),route=url.pathname.slice(7),method=String(init.method||'GET').toUpperCase();
+ const body=typeof init.body==='string'?JSON.parse(init.body):{};
+ if(route==='/products'&&method==='GET')return v2Products();
+ if(route==='/license'&&method==='GET'){
+  const customer=url.searchParams.get('customer_external_id'),ids=(url.searchParams.get('license_ids')||'').split(',').filter(Boolean);
+  return customer?v2Licenses(customer,ids):allBillingV2Licenses(ids);
+ }
+ if(route==='/license'&&method==='POST'){
+  if(body.customer_override===true)v2Error('TECHNICAL_LICENSE_ACTION_REQUIRED',403);
+  const fields:any={product:body.product,customer_external_id:body.customer_external_id,external_reference:body.external_reference,expires_at:body.expires_at??null};
+  for(const key of ['components','features','max_installations'])if(body[key]!=null)fields[key]=body[key];
+  const r=await v2Json('/licenses',{method:'POST',body:JSON.stringify(fields)});
+  return {...r,license:legacyLicense(r.license)};
+ }
+ if(route==='/releases'&&method==='GET'){
+  url.searchParams.delete('include_archived');return {ok:true,api_version:'v2',releases:await paged(route+url.search,'releases',role)};
+ }
+ if(/^\/releases\/[a-f0-9-]{36}$/i.test(route)){
+  if(method==='GET')return v2Json(route,{},role);
+  const action=method==='PATCH'?'presentation':String(body.action||'');
+  const id=route.split('/').at(-1)!;
+  if(action==='publish'||action==='republish')return v2ReleaseAction(id,action,'Explicit Billing final publication');
+  if(action==='presentation'||action==='revise'){
+   const allowed=['title','description','customer_notes','severity','required','changelog'];
+   const input=Object.fromEntries(Object.entries(body).filter(([k])=>allowed.includes(k)));
+   if(Object.keys(body).some(k=>!allowed.includes(k)&&k!=='action'))v2Error('TECHNICAL_RELEASE_ACTION_REQUIRED',403);
+   return v2ReleaseAction(id,action,'Explicit Billing release presentation',{presentation:input});
+  }
+  v2Error('TECHNICAL_RELEASE_ACTION_REQUIRED',403);
+ }
+ if(route==='/release-channels'&&method==='GET')return v2Json(route,{},role);
+ if(route==='/deployer/incidents'&&method==='GET')return v2Json('/diagnostics/errors',{},role);
+ if(route==='/license/pulse'&&method==='GET')return v2Health();
+ if(route==='/license/health'&&method==='GET')return v2Health();
+ if(/^\/database-packages\/[a-f0-9-]{36}$/i.test(route)&&method==='GET')return v2DatabasePackage(route.split('/').at(-1)!);
+ // No V1 retry for a rejected or unsupported V2 operation.
+ v2Error('V2_CONTRACT_REQUIRED',409);
+}

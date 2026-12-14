@@ -1,3 +1,4 @@
+import {authorityVersion} from '@/lib/authority-v2.server';
 import {releaseDatabasePackageReferences,resolveReleaseDatabasePackage} from "@/lib/orbitfs-database-packages";
 import {masterRequest} from "@/lib/master-api";
 import {licenseDb} from "@/lib/license-api";
@@ -12,7 +13,7 @@ export async function assertCustomerPublicationReady(id:string,expectedType?:str
     if(expectedType&&releaseType!==expectedType)throw Object.assign(new Error("Release belongs to a different review workspace"),{status:409});
     if(release?.archived_at||!["draft","withdrawn"].includes(String(release?.status||"")))throw Object.assign(new Error("Only active draft or withdrawn releases can be published"),{status:409});
     if(String(release?.review_status||"")!=="approved")throw Object.assign(new Error("License Manager technical approval is required before final publication"),{status:409});
-    if(String(release?.manifest?.validation?.status||"")!=="passed")throw Object.assign(new Error("License Manager validation must pass before final publication"),{status:409});
+    if(authorityVersion()==="v2"?release?.exactly_validated!==true:String(release?.manifest?.validation?.status||"")!=="passed")throw Object.assign(new Error("License Manager validation must pass before final publication"),{status:409});
     if(!/^[a-f0-9]{64}$/i.test(String(release?.checksum||"").trim()))throw Object.assign(new Error("Release artifact checksum is missing"),{status:409});
 
     const channelName=String(release?.channel||"").trim().toLowerCase();
@@ -27,7 +28,9 @@ export async function assertCustomerPublicationReady(id:string,expectedType?:str
     const required=releaseType==="base"?["base"]:[...(components.includes("base")?["base"]:[]),...(engine.length?[...new Set(["engine-shared",...engine])]:[])];
     if(required.some(c=>!refs.some(ref=>ref.component===c)))throw Object.assign(new Error("Approved release is missing required central database packages"),{status:409});
     if(refs.some(ref=>!required.includes(ref.component)))throw Object.assign(new Error("Release database packages exceed the approved component scope"),{status:409});
-    for(const ref of refs)await resolveReleaseDatabasePackage(release,ref.component,{allowCandidate:true});
+    // V2 publication rechecks the immutable packages and exact evidence centrally;
+    // Billing cannot download candidate SQL before an execution grant.
+    if(authorityVersion()!=='v2')for(const ref of refs)await resolveReleaseDatabasePackage(release,ref.component,{allowCandidate:true});
     const presentationResult=await licenseDb().from("orbitfs_release_presentation_overrides").select("*").eq("release_id",id).maybeSingle();
     if(presentationResult.error)throw presentationResult.error;
     const presentation=presentationResult.data||null;

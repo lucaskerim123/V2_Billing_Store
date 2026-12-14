@@ -1,3 +1,4 @@
+import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error} from '@/lib/authority-v2.server';
 import {currentExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {notifyRecordedDeployment} from "@/lib/authoritative-deployment-notices";
 import {getMasterApiUrl} from "@/lib/license-master-config";
@@ -26,9 +27,10 @@ async function fetchWithTimeout(url:string,init:RequestInit,role:MasterRole="bil
     throw new Error(`License Master connection failed: ${error instanceof Error?error.message:String(error)}`);
   }finally{if(timer)clearTimeout(timer);}
 }
-export async function masterRequest<T=any>(path:string,init:RequestInit={},role:MasterRole="billing"):Promise<T>{const headers=new Headers(init.headers);if(!headers.has("content-type")&&init.body)headers.set("content-type","application/json");const method=String(init.method||"GET").toUpperCase();const fetchInit:RequestInit={...init,headers};if(method==="GET"&&getCacheSeconds()>0&&fetchInit.cache!=="no-store")(fetchInit as any).next={revalidate:getCacheSeconds()};else fetchInit.cache="no-store";const base=await configuredMasterApiBase();const response=await fetchWithTimeout(`${base}${masterPath(path)}`,fetchInit,role);const text=await response.text();let data:any={};try{data=text?JSON.parse(text):{};}catch{data={error:text||"License Master returned an invalid response"};}if(!response.ok){const code=String(data?.code||"").trim(),message=errorMessage(data?.error??data?.message??data?.detail??code,`License Master request failed (${response.status})`);throw Object.assign(new Error(code&&message!==code?`${message} (${code})`:message),{status:response.status,code:code||undefined});}return data;}
+export async function masterRequest<T=any>(path:string,init:RequestInit={},role:MasterRole="billing"):Promise<T>{if(authorityVersion()==='v2')return v2LegacyRequest(path,init,role) as Promise<T>;const headers=new Headers(init.headers);if(!headers.has("content-type")&&init.body)headers.set("content-type","application/json");const method=String(init.method||"GET").toUpperCase();const fetchInit:RequestInit={...init,headers};if(method==="GET"&&getCacheSeconds()>0&&fetchInit.cache!=="no-store")(fetchInit as any).next={revalidate:getCacheSeconds()};else fetchInit.cache="no-store";const base=await configuredMasterApiBase();const response=await fetchWithTimeout(`${base}${masterPath(path)}`,fetchInit,role);const text=await response.text();let data:any={};try{data=text?JSON.parse(text):{};}catch{data={error:text||"License Master returned an invalid response"};}if(!response.ok){const code=String(data?.code||"").trim(),message=errorMessage(data?.error??data?.message??data?.detail??code,`License Master request failed (${response.status})`);throw Object.assign(new Error(code&&message!==code?`${message} (${code})`:message),{status:response.status,code:code||undefined});}return data;}
 
 export async function masterHealthState(){
+  if(authorityVersion()==='v2'){try{return await v2Health()}catch(error:any){return {ok:false,reachable:false,error:error?.code||'V2_AUTHORITY_UNAVAILABLE'}}}
   const base=await configuredMasterApiBase();
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),timeoutMs());
@@ -87,6 +89,7 @@ export async function masterLicenses(role:MasterRole="billing",customerExternalI
   return masterRequest("/api/v1/license"+(query?"?"+query:""),{method:"GET",cache:"no-store"},role);
 }
 export async function masterDatabasePackage(id:string,role:MasterRole="deployer"){
+  if(authorityVersion()==='v2')return v2DatabasePackage(id);
   const value=String(id||"").trim();
   if(!/^[0-9a-f-]{36}$/i.test(value))throw Object.assign(new Error("Invalid License Manager database package id"),{status:400,code:"DATABASE_PACKAGE_ID_INVALID"});
   return masterRequest(`/api/v1/database-packages/${encodeURIComponent(value)}`,{method:"GET",cache:"no-store"},role);
@@ -118,7 +121,7 @@ export async function masterPublishRelease(id:string){return masterRequest(`/api
 export async function masterPromoteRelease(id:string,targetChannel:string){return masterRequest(`/api/v1/releases/${encodeURIComponent(id)}`,{method:"POST",body:JSON.stringify({action:"promote",target_channel:String(targetChannel).trim().toLowerCase()})},"billing");}
 export async function masterValidateRelease(id:string){return masterRequest(`/api/v1/releases/${encodeURIComponent(id)}/validate`,{method:"POST"},"billing");}
 export async function masterControlRelease(id:string,status:string){const action=status==="paused"?"disable":status==="withdrawn"?"withdraw":status;return masterRequest(`/api/v1/releases/${encodeURIComponent(id)}`,{method:"POST",body:JSON.stringify({action})},"billing");}
-export async function masterDownloadReleaseArtifact(id:string){const base=await configuredMasterApiBase();const response=await fetchWithTimeout(`${base}${masterPath(`/api/v1/releases/${encodeURIComponent(id)}/artifact`)}`,{method:"GET",cache:"no-store"},"deployer");if(!response.ok){const text=await response.text();let data:any={};try{data=text?JSON.parse(text):{};}catch{}const code=String(data?.code||"ARTIFACT_DOWNLOAD_FAILED"),detail=errorMessage(data?.message??data?.detail??data?.error??text,"").trim();throw Object.assign(new Error(`License Master artifact download failed for release ${id} (${response.status}, ${code})${detail&&detail!==code?`: ${detail}`:""}`),{status:response.status,code});}return{bytes:Buffer.from(await response.arrayBuffer()),contentType:response.headers.get("content-type")||"application/octet-stream",contentDisposition:response.headers.get("content-disposition")||null};}
+export async function masterDownloadReleaseArtifact(id:string){if(authorityVersion()==='v2')return v2Artifact(id);const base=await configuredMasterApiBase();const response=await fetchWithTimeout(`${base}${masterPath(`/api/v1/releases/${encodeURIComponent(id)}/artifact`)}`,{method:"GET",cache:"no-store"},"deployer");if(!response.ok){const text=await response.text();let data:any={};try{data=text?JSON.parse(text):{};}catch{}const code=String(data?.code||"ARTIFACT_DOWNLOAD_FAILED"),detail=errorMessage(data?.message??data?.detail??data?.error??text,"").trim();throw Object.assign(new Error(`License Master artifact download failed for release ${id} (${response.status}, ${code})${detail&&detail!==code?`: ${detail}`:""}`),{status:response.status,code});}return{bytes:Buffer.from(await response.arrayBuffer()),contentType:response.headers.get("content-type")||"application/octet-stream",contentDisposition:response.headers.get("content-disposition")||null};}
 export type MasterDeploymentComponentPlan={
   releaseComponents:string[];
   entitledComponents:string[];
@@ -144,7 +147,7 @@ function operationKind(input:any){
   return input.action==="lifecycle"?"lifecycle":input.action==="deploy"?"base_install":input.action==="update"?"system_update":input.action==="rollback"&&input.rollbackScope==="update"?"update_rollback":"base_recovery";
 }
 async function operationRequest(lease:ExecutionLease,action:"acquire"|"heartbeat"|"finish"|"restore_claim",extra:Record<string,unknown>={}){
-  const result=await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,lifecycleAction:lease.lifecycleAction,recoveryToken:lease.recoveryToken,...extra})},"deployer");
+  const result=authorityVersion()==='v2'?(action==='acquire'?await v2Acquire(lease,extra):await v2Settle(lease,action,extra)):await masterRequest("/api/v1/installations/operations",{method:"POST",body:JSON.stringify({action,operationId:lease.operationId,installationId:lease.installationId,licenseId:lease.licenseId,kind:lease.kind,releaseId:lease.releaseId,lifecycleAction:lease.lifecycleAction,recoveryToken:lease.recoveryToken,...extra})},"deployer");
   if(result?.ok!==true||String(result?.operation?.operation_id||"")!==lease.operationId||String(result?.operation?.installation_id||"")!==lease.installationId||String(result?.operation?.license_id||"")!==lease.licenseId)throw Object.assign(new Error("License Manager did not confirm exact operation ownership."),{status:503,code:"OPERATION_AUTHORITY_UNVERIFIED"});
   return result.operation;
 }
@@ -157,7 +160,7 @@ export async function claimExecutionLease(input:any){
     lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;lease.lifecycleAction=input.lifecycleAction;
     await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind});
     lease.acquisitionAttempted=true;
-    try{await operationRequest(lease,"acquire");}
+    try{await operationRequest(lease,"acquire",authorityVersion()==='v2'?input:{});}
     catch(error:any){
       // A definitive authorization denial is not an uncertain provider claim.
       // Timeouts and unverified responses remain locked for reconciliation.
@@ -194,7 +197,7 @@ export async function masterExecuteDeployment(input:any):Promise<MasterDeploymen
   // Manager owns the registry and binds this observation to the exact lease.
   const {error:rawError,errorCode,httpStatus,...receiptInput}=input;
   const incident=phase==="failed"&&lease?createDeploymentIncident({operationId:lease.operationId,action:input.action,state:lease.stage,error:{code:errorCode,message:rawError,status:httpStatus}}):undefined;
-  const result=await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...receiptInput,phase,...(lease?{operationId:lease.operationId}:{}),...(incident?{incident}: {})})},"deployer") as MasterDeploymentResult;
+  const result=(authorityVersion()==='v2'?(lease?await v2Deployment({...receiptInput,phase,errorCode},lease):v2Error('OPERATION_CONTEXT_REQUIRED')):await masterRequest("/api/v1/deployer",{method:"POST",body:JSON.stringify({...receiptInput,phase,...(lease?{operationId:lease.operationId}:{}),...(incident?{incident}: {})})},"deployer")) as MasterDeploymentResult;
   if(lease){
     if(phase==="authorize"){
       if(result.ok!==true||result.authorized!==true||result.release?.id!==lease.releaseId)throw Object.assign(new Error("License Manager did not authorize this exact release."),{status:403,code:"DEPLOYMENT_NOT_AUTHORIZED"});

@@ -1,3 +1,4 @@
+import {authorityVersion,v2Connection,v2Base} from '@/lib/authority-v2.server';
 // Main Billing never bootstraps a different License Manager authority.
  // The separate Vercel environment variable makes the service URL explicit.
 export const TRUSTED_MASTER_BOOTSTRAP_URL = (() => {
@@ -46,6 +47,7 @@ export type OfficialApiConnection={
 let registryCache:{expires:number;connections:OfficialApiConnection[]}|null=null;
 
 export async function getOfficialMasterApiConnections(force=false){
+  if(authorityVersion()==='v2'){const connection=await v2Connection();return [{service_key:'license_manager',label:'Main License Manager API V2',base_url:connection.authority_url,enabled:true,priority:10,settings:{api_version:'v2',revision:connection.revision,timeout_ms:connection.timeout_ms,scopes:connection.scopes,endpoints:connection.endpoints}}]}
   if(!force&&registryCache&&registryCache.expires>Date.now())return registryCache.connections;
   let connections:OfficialApiConnection[]=[];
   try{
@@ -75,6 +77,7 @@ export async function getOfficialMasterApiConnections(force=false){
 }
 
 export async function requireOfficialMasterApiUrl(value:string){
+  if(authorityVersion()==='v2'){const c=await v2Connection();if(value!==v2Base()||c.authority_url!==value)throw Error('V2 must use the exact MAIN authority');return value;}
   const normalized=validMasterUrl(value);
   if(!normalized)throw new Error("License Manager URL must be an official HTTPS /api/v1 endpoint.");
   const official=await getOfficialMasterApiConnections(true);
