@@ -90,7 +90,7 @@ export async function allBillingV2Licenses(ids:string[]=[]){
  for(const number of numbers)licenses.push(...(await v2Licenses(number,ids)).licenses);
  return {ok:true,api_version:'v2',licenses};
 }
-async function customerNumber(userId:string){
+export async function customerNumber(userId:string){
  if(!UUID.test(userId))v2Error('CUSTOMER_IDENTITY_REQUIRED',403);
  const result=await licenseDb().from('customers').select('customer_number').or('auth_user_id.eq.'+userId+',user_id.eq.'+userId).limit(2);
  if(result.error)throw result.error;
@@ -168,8 +168,9 @@ export async function v2DatabasePackage(id:string,releaseId?:string){
  if(r.operation_id!==lease.operationId||r.release_id!==lease.releaseId||r.package?.id!==id)v2Error('DATABASE_PACKAGE_RELEASE_MISMATCH',403);
  return r;
 }
-export async function v2ReleaseAction(id:string,action:string,reason:string,extra:Record<string,unknown>={}){
+export async function v2ReleaseAction(id:string,action:string,reason:string,extra:Record<string,unknown>={},expectedFingerprint?:string){
  const release=await exactRelease(id,'billing');
+ if(expectedFingerprint!==undefined&&release.fingerprint!==expectedFingerprint)v2Error('RELEASE_REVISION_CONFLICT');
  if(release.release_type!=='update')v2Error('BASE_RELEASE_CONTROLLED_BY_LICENSE_MANAGER',403);
  if(!['final_approve','final_reject','publish','republish','presentation','revise'].includes(action))v2Error('TECHNICAL_RELEASE_ACTION_REQUIRED',403);
  if(!reason.trim()||reason.length>500||!/^[a-f0-9]{64}$/.test(release.fingerprint))v2Error('RELEASE_REVIEW_REQUIRED');
@@ -178,7 +179,7 @@ export async function v2ReleaseAction(id:string,action:string,reason:string,extr
 export async function v2Products(){
  const body=await v2Json('/products');
  const entries=[...(body.products||[]),...(body.components||[])];
- return {...body,products:entries.map((r:any)=>({...r,slug:r.storage_slug,code:r.storage_slug,product_code:r.storage_slug,validation_policy:{license_strategy:r.kind==='component'?'component':entries.some((c:any)=>c.parent_product===r.product)?'base':'standalone',...(r.parent_product?{base_product_key:r.parent_product==='orbitfs'?'orbitfs_base':r.parent_product}:{})}}))};
+ return {...body,products:entries.map((r:any)=>({...r,slug:r.storage_slug,code:r.storage_slug,product_code:r.storage_slug,validation_policy:{license_strategy:r.license_strategy,...(r.base_product_key?{base_product_key:r.base_product_key}:{})}}))};
 }
 export async function v2LegacyRequest(path:string,init:RequestInit={},role:Role='billing'):Promise<any>{
  const url=new URL(BASE+(path.startsWith('/api/v1/')?path.slice(7):path)),route=url.pathname.slice(7),method=String(init.method||'GET').toUpperCase();
@@ -218,4 +219,14 @@ export async function v2LegacyRequest(path:string,init:RequestInit={},role:Role=
  if(/^\/database-packages\/[a-f0-9-]{36}$/i.test(route)&&method==='GET')return v2DatabasePackage(route.split('/').at(-1)!);
  // No V1 retry for a rejected or unsupported V2 operation.
  v2Error('V2_CONTRACT_REQUIRED',409);
+}
+
+export async function grantPaidComponents(licenseId:string,customer:string,reference:string,components:Record<string,true>){
+ const result=await v2Json('/licenses/'+encodeURIComponent(licenseId)+'/commerce',{method:'POST',body:JSON.stringify({customer_external_id:customer,external_reference:reference,components})});
+ if(result.license?.id!==licenseId||result.license.customer_external_id!==customer||Object.keys(components).some(key=>result.license.components?.[key]!==true))v2Error('COMMERCE_GRANT_UNVERIFIED',502);
+ return result;
+}
+export async function customerV2ChannelAccess(userId:string,licenseId:string){
+ const customer=await customerNumber(userId);
+ return v2Json('/release-channels/access?'+new URLSearchParams({license_id:licenseId,customer_external_id:customer}));
 }

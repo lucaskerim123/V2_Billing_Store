@@ -16,9 +16,11 @@ export async function POST(req:Request){
     if(authorityVersion()==='v2'){
       if(release.release_type!=='update')throw Object.assign(Error('Base publication belongs to License Manager'),{status:403});
       const reason=String(body.reason||'Explicit Billing final Update review').trim();
-      const reviewed=await v2ReleaseAction(id,'final_approve',reason);
+      const fingerprint=String(body.fingerprint||'');
+      if(!/^[a-f0-9]{64}$/.test(fingerprint)||fingerprint!==release.fingerprint)throw Object.assign(Error('Exact reviewed release fingerprint required'),{status:409});
+      const reviewed=await v2ReleaseAction(id,'final_approve',reason,{},fingerprint);
       if(reviewed.final_review?.approved!==true)throw Object.assign(Error('Final review was not confirmed'),{status:409});
-      const result=await v2ReleaseAction(id,'publish',reason);
+      const result=await v2ReleaseAction(id,'publish',reason,{},fingerprint);
       return Response.json(result,{headers:{'cache-control':'no-store'}});
     }
 

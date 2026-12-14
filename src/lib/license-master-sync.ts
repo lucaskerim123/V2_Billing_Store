@@ -1,3 +1,4 @@
+import {authorityVersion,grantPaidComponents,v2Licenses} from '@/lib/authority-v2.server';
 import {licenseDb} from "@/lib/license-api";
 import {masterControl,masterIssue,masterLicenses,masterProducts,masterRequest} from "@/lib/master-api";
 import {getLicenseMasterAvailability} from "@/lib/license-master-availability";
@@ -292,8 +293,8 @@ export async function syncPaidOrderToLicenseMaster(orderId:string,options:{manua
           throw new Error("The required base product licence ("+requiredBaseKey+") is not linked to this customer");
         const componentKey=componentKeyFor(product);
         const now=new Date().toISOString();
-        const result=await masterControl(String(baseBinding.license_id),{action:"set-component",component:componentKey,enabled:true,actorRef:"billing_store_fulfillment"});
-        const components={...(result?.components||baseBinding.components||{}),[requiredBaseKey]:true,[componentKey]:true};
+        const result=authorityVersion()==="v2"?await grantPaidComponents(String(baseBinding.license_id),customerNumber,ref,{[componentKey]:true}):await masterControl(String(baseBinding.license_id),{action:"set-component",component:componentKey,enabled:true,actorRef:"billing_store_fulfillment"});
+        const components=authorityVersion()==="v2"?result.license.components:{...(result?.components||baseBinding.components||{}),[requiredBaseKey]:true,[componentKey]:true};
         const remoteState=String(result?.license?.storage_status||result?.storage_status||result?.license?.status||baseBinding.remote_state||"active");
         const {data:upserted,error:upsertError}=await db.from("license_fulfillments").upsert({id:existing?.id,order_id:id,order_item_id:item.id,auth_user_id:order.auth_user_id,license_id:String(baseBinding.license_id),state:"fulfilled",attempt_count:Number(existing?.attempt_count||0)+1,last_error:null,fulfilled_at:now,metadata:{...(existing?.metadata||{}),license_product_key:product,base_product_key:requiredBaseKey,component_key:componentKey,customer_number:customerNumber,customer_id:customerId,attached_to_base:true,base_binding_id:baseBinding.id,master_response:{id:String(baseBinding.license_id),status:remoteState}}},{onConflict:"order_item_id"}).select("id,license_id,state,fulfilled_at").single();
         if(upsertError)throw upsertError;
@@ -311,8 +312,12 @@ export async function syncPaidOrderToLicenseMaster(orderId:string,options:{manua
         const existingBase=baseBindings.get(product);
         if(existingBase?.license_id&&existingBase?.id){
           const now=new Date().toISOString();
-          const components={...(existingBase.components||{}),[product]:true};
-          await masterControl(String(existingBase.license_id),{action:"set-components",components,actorRef:"billing_store_fulfillment"});
+          let components={...(existingBase.components||{}),[product]:true};
+          if(authorityVersion()==="v2"){
+            const exact=(await v2Licenses(customerNumber,[String(existingBase.license_id)])).licenses.find((row:any)=>row.id===String(existingBase.license_id));
+            if(!exact||exact.storage_status!=="active"||exact.components?.[product]!==true)throw new Error("Existing Base entitlement not authorized");
+            components=exact.components;
+          }else await masterControl(String(existingBase.license_id),{action:"set-components",components,actorRef:"billing_store_fulfillment"});
           const {data:upserted,error:upsertError}=await db.from("license_fulfillments").upsert({id:existing?.id,order_id:id,order_item_id:item.id,auth_user_id:order.auth_user_id,license_id:String(existingBase.license_id),state:"fulfilled",attempt_count:Number(existing?.attempt_count||0)+1,last_error:null,fulfilled_at:now,metadata:{...(existing?.metadata||{}),license_product_key:product,customer_number:customerNumber,customer_id:customerId,reused_base:true,base_binding_id:existingBase.id}},{onConflict:"order_item_id"}).select("id,license_id,state,fulfilled_at").single();
           if(upsertError)throw upsertError;
           const bindingUpdate=await db.from("license_bindings").update({components,updated_at:now}).eq("id",existingBase.id);
