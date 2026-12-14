@@ -1,3 +1,4 @@
+import {authorityVersion,v2HistoricalRelease,installationIdentity} from '@/lib/authority-v2.server';
 import {resolveDeploymentSettings,deploymentSettingsMatch} from "@/lib/orbitfs-deployment-settings.mjs";
 import {providerBuildObservation,createDeploymentIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
 import {runAcknowledgedUploads} from "@/lib/orbitfs-upload-progress.mjs";
@@ -136,15 +137,16 @@ async function uploadVercelDeploymentFiles(userId:string,files:Array<{file:strin
 
 const releaseType=(action:DeployAction)=>action==="update"?"update":"base";
 
-async function exactRelease(releaseId:string):Promise<any>{
-  const result=await masterRequest(`/api/v1/releases/${encodeURIComponent(releaseId)}`,{method:"GET",cache:"no-store"},"deployer");
+async function exactRelease(releaseId:string,install?:any):Promise<any>{
+  const history=authorityVersion()==='v2'&&install?await installationIdentity(String(install.installation_id)):null;
+  const result=history?await v2HistoricalRelease(releaseId,history):await masterRequest(`/api/v1/releases/${encodeURIComponent(releaseId)}`,{method:"GET",cache:"no-store"},"deployer");
   const release=result?.release||result;
   if(!release?.id)fail("Release was not found in License Manager",404);
   return release;
 }
-async function publishedRelease(version:string|undefined,action:DeployAction,channel="stable",releaseId?:string):Promise<any>{
+async function publishedRelease(version:string|undefined,action:DeployAction,channel="stable",releaseId?:string,install?:any):Promise<any>{
   if(action==="redeploy"&&releaseId){
-    const release=await exactRelease(releaseId);
+    const release=await exactRelease(releaseId,install);
     if(String(release.release_type||"").toLowerCase()!=="base")fail("Redeploy requires a Base release",409);
     if(String(release.channel||channel).toLowerCase()!==channel)fail("Selected release channel does not match the installation channel",409);
     if(String(release.review_status||"").toLowerCase()!=="approved"||!String(release.checksum||release.sha256||"").trim())fail("Installed Base release is not verified for redeployment",409);
@@ -1739,7 +1741,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
     const rolledBackVersion=String(install.release_version||"").trim();
     if(!rolledBackReleaseId||!rolledBackVersion)fail("Current Base release metadata is incomplete and cannot be recorded as rolled back",409);
     if(install.release_channel&&String(install.release_channel)!==requestedChannel)fail("Installation release channel does not match the requested rollback channel",409);
-    rollbackTarget=await exactRelease(previous.release_id);
+    rollbackTarget=await exactRelease(previous.release_id,install);
     if(String(rollbackTarget.release_type||"").toLowerCase()!=="base")fail("Rollback target is not a Base release",409);
     if(String(rollbackTarget.review_status||"").toLowerCase()!=="approved"||!String(rollbackTarget.checksum||rollbackTarget.sha256||"").trim())fail("Previous Base release is not a verified rollback artifact",409);
     await event(install,"deployment.rollback.started","info",`Restoring Base ${previous.release_version} as a fresh deployment`,{reason:rollbackReason,targetReleaseId:previous.release_id,previousDeploymentId:previous.vercel_deployment_id});
@@ -1749,7 +1751,7 @@ export async function runCustomerDeployer(install:any,action:DeployAction,versio
   // Rollback is the only Base action allowed to restore a different approved historical artifact.
   const effectiveReleaseId=action==="deploy"?resolveInitializedBaseRelease(install,releaseId,version,requestedChannel):action==="redeploy"?String(install.release_id||""):releaseId;
   const effectiveVersion=action==="redeploy"?String(install.release_version||""):version;
-  const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId);
+  const release=rollbackTarget||await publishedRelease(effectiveVersion,action,requestedChannel,effectiveReleaseId,install);
   if(action==="redeploy"&&(String(release.id)!==String(install.release_id)||String(release.version)!==String(install.release_version)||String(release.checksum||release.sha256||"").toLowerCase()!==String(install.release_sha256||"").toLowerCase()))fail("Redeploy artifact differs from the exact installed Base baseline.",409,"BASE_REDEPLOY_RELEASE_MISMATCH");
   if(action==="deploy"){
     assertInitialBaseDeployment(install);

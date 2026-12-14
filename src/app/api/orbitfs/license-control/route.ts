@@ -1,3 +1,4 @@
+import {authorityVersion,v2CustomerLicenseControl} from '@/lib/authority-v2.server';
 import {createClient as createSupabaseClient} from "@supabase/supabase-js";
 import {masterControl,masterLicenses} from "@/lib/master-api";
 import {errorMessage} from "@/lib/error-message";
@@ -35,7 +36,7 @@ export async function POST(req:Request){
       if(order.order_number)refs.add(String(order.order_number));
     }
 
-    const master=await masterLicenses();
+    const master=authorityVersion()==='v2'?await masterLicenses('billing',String(customer?.customer_number||''),[licenseId]):await masterLicenses();
     const licence=(master?.licenses||[]).find((candidate:any)=>
       String(candidate.id||candidate.license_id)===licenseId&&
       (
@@ -68,7 +69,7 @@ export async function POST(req:Request){
     }
 
     const masterAction=action==="unlock"?"customer-unlock":action;
-    const result=await masterControl(licenseId,{
+    const result=authorityVersion()==='v2'?await v2CustomerLicenseControl(user.id,licenseId,action as 'rotate'|'unlock',installationId||undefined):await masterControl(licenseId,{
       action:masterAction,
       installation_id:installationId||null,
       actorRef:"billing_store_customer_portal"

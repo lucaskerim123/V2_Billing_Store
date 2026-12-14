@@ -1,3 +1,4 @@
+import {authorityVersion,customerNumber} from '@/lib/authority-v2.server';
 import {licenseDb} from "@/lib/license-api";
 import {randomUUID} from "node:crypto";
 import {masterRequest,finishExecutionLease,masterExecuteDeployment,masterRecordInstallationPanelDomain,claimManualRestoration} from "@/lib/master-api";
@@ -358,7 +359,7 @@ export async function reconcileOperation(install:any,operationId:string){
  let recoveredCandidate:Awaited<ReturnType<typeof verifyInterruptedCandidate>>|null=null;
  let recoveredCandidates:Array<Awaited<ReturnType<typeof verifyInterruptedCandidate>>>|null=null;
  if(!state.terminal){
-  const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,releaseId:claim.releaseId,kind:claim.kind,acquisitionAttempted:true,acquired:true,authorized:Boolean(authority.authorized_at),reported:authority.reported_phase==="completed",notApplicable:false};
+  const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,...(authorityVersion()==='v2'?{customerExternalId:await customerNumber(String(install.auth_user_id))}:{}),releaseId:claim.releaseId,kind:claim.kind,lifecycleAction:authority.authorization?.lifecycleAction,acquisitionAttempted:true,acquired:true,authorized:Boolean(authority.authorized_at),reported:authority.reported_phase==="completed",notApplicable:false};
   if(!authority.authorized_at){
    // Provider execution was never authorized. The local and remote heartbeats
    // are stale, and finish still verifies ownership transactionally.
@@ -453,7 +454,7 @@ export async function restoreInterruptedUpdate(install:any,operationId:string,co
  // Verify every candidate, predecessor and inventory checkpoint before claiming
  // or changing any customer infrastructure. The executor rechecks after fencing.
  const prepared=await prepareManualUpdateRestoration(install,plan,authority,local);
- const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,releaseId:claim.releaseId,kind:claim.kind,acquisitionAttempted:true,acquired:true,authorized:true,reported:false,notApplicable:false,providerMutationAttempted:true,recoveryToken:randomUUID(),executionComponents:authority.authorization.executionComponents};
+ const lease:ExecutionLease={operationId,installationId:claim.installationId,licenseId:claim.licenseId,...(authorityVersion()==='v2'?{customerExternalId:await customerNumber(String(install.auth_user_id))}:{}),releaseId:claim.releaseId,kind:claim.kind,lifecycleAction:authority.authorization?.lifecycleAction,acquisitionAttempted:true,acquired:true,authorized:true,reported:false,notApplicable:false,providerMutationAttempted:true,recoveryToken:randomUUID(),executionComponents:authority.authorization.executionComponents};
  await claimManualRestoration(lease,plan,new Date(authority.heartbeat_at).toISOString());
  const claimedAt=new Date().toISOString();
  const {data:claimed,error:claimError}=await licenseDb().from("orbitfs_deployment_operations").update({detail:{...local.detail,manualRecoveryClaimed:true},heartbeat_at:claimedAt,updated_at:claimedAt}).eq("id",operationId).eq("installation_id",install.id).eq("auth_user_id",install.auth_user_id).in("state",ACTIVE).eq("heartbeat_at",local.heartbeat_at).select().maybeSingle();

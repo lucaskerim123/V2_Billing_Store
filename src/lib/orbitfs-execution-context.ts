@@ -6,6 +6,7 @@ export type ExecutionLease={
  recoveryToken?:string;
  installationId:string;
  licenseId?:string;
+ customerExternalId?:string;
  releaseId?:string;
  kind?:string;
  lifecycleAction?:string;
@@ -21,7 +22,7 @@ export type ExecutionLease={
  executionComponents?:string[];
  initialization?:{databaseProjectRef:string;databaseSchemaSha256:string};
  databaseVerified?:boolean;
- persistClaim?:(identity:{operationId:string;installationId:string;licenseId:string;releaseId:string;kind:string})=>Promise<void>;
+ persistClaim?:(identity:{operationId:string;installationId:string;licenseId:string;releaseId:string;kind:string;customerExternalId?:string})=>Promise<void>;
 };
 const context=new AsyncLocalStorage<ExecutionLease>();
 export function currentExecutionLease(){return context.getStore();}

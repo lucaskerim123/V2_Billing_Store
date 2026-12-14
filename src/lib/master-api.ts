@@ -1,4 +1,4 @@
-import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error,v2Lifecycle,v2LifecycleState} from '@/lib/authority-v2.server';
+import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error,v2Lifecycle,v2LifecycleState,v2LeaseIdentity} from '@/lib/authority-v2.server';
 import {currentExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {notifyRecordedDeployment} from "@/lib/authoritative-deployment-notices";
 import {getMasterApiUrl} from "@/lib/license-master-config";
@@ -158,7 +158,8 @@ export async function claimExecutionLease(input:any){
   if(!licenseId||(!releaseId&&kind!=="lifecycle")||installationId!==lease.installationId||(lease.acquisitionAttempted&&(lease.licenseId!==licenseId||lease.releaseId!==releaseId||lease.kind!==kind)))throw Object.assign(new Error("Execution identity differs from the recorded operation."),{status:409,code:"OPERATION_IDENTITY_MISMATCH"});
   if(!lease.acquired){
     lease.licenseId=licenseId;lease.releaseId=releaseId;lease.kind=kind;lease.lifecycleAction=input.lifecycleAction;
-    await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind});
+    const scoped=authorityVersion()==='v2'?await v2LeaseIdentity(lease):null;
+    await lease.persistClaim?.({operationId:lease.operationId,installationId,licenseId,releaseId,kind,...(scoped?{customerExternalId:scoped.customerExternalId}: {})});
     lease.acquisitionAttempted=true;
     try{await operationRequest(lease,"acquire",authorityVersion()==='v2'?input:{});}
     catch(error:any){
