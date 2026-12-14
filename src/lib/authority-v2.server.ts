@@ -39,12 +39,12 @@ export async function v2Json(path:string,init:RequestInit={},role:Role='billing'
 }
 export async function v2Connection(role:Role='billing'){
  const body=await v2Json('/connections',{},role),connection=body.connection;
- if(body.source!=='main'||connection?.authority_url!==BASE||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes))v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
+ if(body.authority!=='orbitfs-license-manager'||body.registry_version!==2||body.source!=='main'||connection?.authority_url!==BASE||connection?.api_version!=='v2'||connection?.credential_type!=='machine'||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes)||!connection.scopes.every((scope:unknown)=>typeof scope==='string')||!Number.isInteger(connection.timeout_ms)||connection.timeout_ms<1000||connection.timeout_ms>60000)v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
  return connection;
 }
 export async function v2Health(){
  const state=await v2Json('/health');
- if(state.service!=='license-manager'||state.source!=='main'||state.database!=='reachable')v2Error('V2_HEALTH_UNVERIFIED',503);
+ if(state.service!=='license-manager'||state.authority!=='orbitfs-license-manager'||state.source!=='main'||state.caller!=='billing_store'||state.database!=='reachable'||state.final_authorization!==false)v2Error('V2_HEALTH_UNVERIFIED',503);
  const cap=(key:string)=>state.capabilities?.[key]?.available===true;
  const maintenance=state.maintenance?.active===true||state.legacy_handover_mode===true||state.handover_target!=null;
  const authority={system_enabled:state.api_enabled===true&&!maintenance&&(cap('licensing')||cap('issuance')||cap('releases')||cap('base_deployment')||cap('update_deployment')||cap('rollback')),licensing_enabled:cap('licensing')&&cap('issuance'),maintenance_mode:maintenance,release_system_enabled:cap('releases'),deployment_enabled:cap('base_deployment')||cap('update_deployment')||cap('rollback'),base_deployment_enabled:cap('base_deployment'),update_deployment_enabled:cap('update_deployment'),rollback_enabled:cap('rollback')};
