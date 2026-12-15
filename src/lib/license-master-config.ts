@@ -3,10 +3,12 @@ import {authorityVersion,v2Connection,v2Base} from '@/lib/authority-v2.server';
  // The separate Vercel environment variable makes the service URL explicit.
 export const TRUSTED_MASTER_BOOTSTRAP_URL = (() => {
   const configured = String(process.env.LICENSE_MASTER_URL || "https://incendiarynetworks.cc/api/v1").trim();
-  if (configured !== "https://incendiarynetworks.cc/api/v1") {
-    throw new Error("Main Billing LICENSE_MASTER_URL must be https://incendiarynetworks.cc/api/v1");
+  if (configured !== "https://incendiarynetworks.cc/api/v1" && configured !== "https://incendiarynetworks.cc/api/v2") {
+    throw new Error("Main Billing LICENSE_MASTER_URL must be the canonical HTTPS V1 or V2 authority.");
   }
-  return configured;
+  // Legacy requests must never carry a V1 token to a V2 URL. The explicit
+  // version selector, not a cached URL or local setting, selects the contract.
+  return "https://incendiarynetworks.cc/api/v1";
 })();
 export const DEFAULT_MASTER_API_URL = TRUSTED_MASTER_BOOTSTRAP_URL;
 
@@ -89,7 +91,7 @@ export async function requireOfficialMasterApiUrl(value:string){
 // The other API is visible as an option in admin settings only, never
 // substituted as a runtime authority from shared database preference.
 export async function getMasterApiUrl() {
-  return TRUSTED_MASTER_BOOTSTRAP_URL;
+  return authorityVersion()==='v2'?v2Base():TRUSTED_MASTER_BOOTSTRAP_URL;
 }
 
 export function clearMasterApiCache(){
