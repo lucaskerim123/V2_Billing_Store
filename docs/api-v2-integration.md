@@ -18,3 +18,5 @@ Customer runtime configuration: manual Base deployment and Update identity confi
 
 ## MAIN-only V2 transition
 MAIN Billing runtime now requires V2 and defaults to it. Source discovery and routing are version-neutral. Customer runtime API selection and Base/Engine source remain separate and unchanged. Dedicated billing and deployer credentials are required; no V1 retry. Manual deployment only after the authority is ready.
+
+MAIN uses the existing credential environment names, now populated with scoped V2 managed keys. No legacy bearer or fallback authentication is accepted.
