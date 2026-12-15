@@ -52,7 +52,8 @@ test("tracked deployment claims bind the exact local operation to License Manage
  const executor=read("src/lib/orbitfs-customer-deployer.ts");
  assert.match(context,/AsyncLocalStorage<ExecutionLease>/);
  assert.match(api,/await lease.persistClaim\?\.\(/);
- assert.match(api,/await operationRequest\(lease,"acquire"\)/);
+ assert.match(api,/await operationRequest\(lease,"acquire",authorityVersion\(\)==='v2'\?input:\{\}\)/);
+ assert.match(api,/action==='acquire'\?await v2Acquire\(lease,extra\):await v2Settle\(lease,action,extra\)/);
  assert.match(api,/lease\?\{operationId:lease.operationId\}/);
  assert.match(ledger,/await withExecutionLease\(lease,/);
  assert.match(executor,/await claimExecutionLease\(authorizationInput\)/);
@@ -200,6 +201,7 @@ function recoveryFixture({components=["base","mcp"],rollback=false,replay=false,
   return q;
  }
  const dependencies={
+  "@/lib/authority-v2.server":{authorityVersion:()=>"v1",customerNumber:async()=>{throw Error("V1 fixture must not request V2 customer identity");}},
   "@/lib/license-api":{licenseDb:()=>({from:table=>{if(table==="orbitfs_installations"){let patch;const q={select:()=>q,eq:()=>q,update:value=>{patch=value;return q;},maybeSingle:async()=>{if(patch)mirrorWrites.push(patch);return {data:{...install,...patch}};}};return q;}if(table==="orbitfs_lifecycle_jobs"){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:lifecycleJob})};return q;}if(table!=="orbitfs_installation_releases")return builder();const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:historyRow}),upsert:async(row,options)=>{assert.equal(options.onConflict,"id");assert.equal(options.ignoreDuplicates,true);historyWrites.push(row);historyRow??=row;return {error:null};}};return q;}})},
   "@/lib/orbitfs-execution-context":{withExecutionLease:async(lease,run)=>{activeLease=lease;return run();}},
   "@/lib/orbitfs-customer-deployer":{verifiedInstalledInventory:async()=>observedInventory,prepareManualUpdateRestoration:async(installation,plan,authority)=>({restore:async()=>{assert.ok(restorationClaims.length);assert.equal(activeLease.recoveryToken,restorationClaims.at(-1).token);restorations.push(plan);}})},

@@ -11,6 +11,7 @@ function fixture(components,packageComponents,{releaseType="update",reviewStatus
  const resolved=[];
  const exports={};
  const dependencies={
+  "@/lib/authority-v2.server":{authorityVersion:()=>"v1"},
   "@/lib/orbitfs-database-packages":{releaseDatabasePackageReferences:r=>r.manifest.databasePackages.packages,resolveReleaseDatabasePackage:async(r,c,options)=>{assert.equal(r,release);assert.equal(options.allowCandidate,true);resolved.push(c);}},
   "@/lib/master-api":{masterRequest:async(path,options,actor)=>{assert.equal(options.method,"GET");assert.equal(actor,"billing");return path.startsWith("/api/v1/releases/")?{release}:{channels:[{channel:"stable",enabled:true,customer_visible:true}]};}},
   "@/lib/license-api":{licenseDb:()=>({from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:null,error:null})})})})})}
