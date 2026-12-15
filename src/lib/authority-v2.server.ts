@@ -5,8 +5,8 @@ const BASE='https://incendiarynetworks.cc/api/v2';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export type Role='billing'|'deployer';
 export function authorityVersion(): 'v1'|'v2' {
- const v=String(process.env.ORBITFS_AUTHORITY_API_VERSION||'v1').trim();
- if(v!=='v1'&&v!=='v2')throw Error('Invalid authority API version');
+ const v=String(process.env.ORBITFS_AUTHORITY_API_VERSION||'v2').trim();
+ if(v!=='v2')throw Error('MAIN Billing Store requires V2; set ORBITFS_AUTHORITY_API_VERSION=v2.');
  return v;
 }
 export function v2Error(code:string,status=409):never{throw Object.assign(new Error(code),{code,status});}

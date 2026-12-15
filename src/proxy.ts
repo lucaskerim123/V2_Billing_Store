@@ -6,7 +6,7 @@ import {standbyStoreUrl} from './lib/source-routing';
 // authoritative mode. Fail closed, including for API and server actions.
 const FAMILY='main';
 // The shared canonical API routing layer resolves the active source family.
-const SOURCES=['https://incendiarynetworks.cc/api/v1/source-configuration'] as const;
+const SOURCES=['https://incendiarynetworks.cc/api/source-state'] as const;
 
 export async function proxy(request:NextRequest){
   if(request.nextUrl.pathname==='/api/handover-health')return NextResponse.json({ready:true},{headers:{'cache-control':'no-store'}});

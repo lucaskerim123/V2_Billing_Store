@@ -2,7 +2,7 @@ import {authorityVersion,v2Connection,v2Base} from '@/lib/authority-v2.server';
 // Main Billing never bootstraps a different License Manager authority.
  // The separate Vercel environment variable makes the service URL explicit.
 export const TRUSTED_MASTER_BOOTSTRAP_URL = (() => {
-  const configured = String(process.env.LICENSE_MASTER_URL || "https://incendiarynetworks.cc/api/v1").trim();
+  const configured = String(process.env.LICENSE_MASTER_URL || "https://incendiarynetworks.cc/api/v2").trim();
   if (configured !== "https://incendiarynetworks.cc/api/v1" && configured !== "https://incendiarynetworks.cc/api/v2") {
     throw new Error("Main Billing LICENSE_MASTER_URL must be the canonical HTTPS V1 or V2 authority.");
   }

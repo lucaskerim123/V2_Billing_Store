@@ -1,7 +1,7 @@
 // The old Main Vercel hostname is retained only as a legacy entry. Browser
 // navigations always move to the stable Billing hostname after the License Manager
 // confirms that the active Production service is ready. No API or payment calls are forwarded.
-const AUTHORITIES=['https://incendiarynetworks.cc/api/v1/source-routing'] as const;
+const AUTHORITIES=['https://incendiarynetworks.cc/api/source-routing'] as const;
 const MAIN_HOST='orbitfsstore.vercel.app';
 const CANONICAL_STORE='https://billing.incendiarynetworks.cc';
 export function eligibleStoreNavigation(url:string,method:string,accept:string):boolean{

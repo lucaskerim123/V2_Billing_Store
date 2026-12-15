@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 
 const source=readFileSync(new URL('../src/proxy.ts',import.meta.url),'utf8');
-const authority='https://incendiarynetworks.cc/api/v1/source-configuration';
+const authority='https://incendiarynetworks.cc/api/source-state';
 const canonicalStore='https://billing.incendiarynetworks.cc';
 
 function loadProxy(response,standbyTarget) {
