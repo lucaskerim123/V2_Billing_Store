@@ -25,6 +25,8 @@ async function request(path:string,init:RequestInit={},role:Role='billing',overr
  const u=new URL(base+path);
  if(u.origin!==new URL(base).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
  const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
+ const proof=String(process.env.ORBITFS_V2_SERVICE_PROOF||process.env.MINI_CORE_API_TOKEN||'').trim();
+ if(proof){if(!/^[A-Za-z0-9_-]{43,128}$/.test(proof))throw Error('Invalid V2 service proof');headers.set('x-orbitfs-system',role==='deployer'?'customer_deployer':'billing_store');headers.set('x-orbitfs-service-proof',proof);}
  if(init.body)headers.set('content-type','application/json');
  const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
  return fetch(u,{method:init.method||'GET',body:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal??AbortSignal.timeout(timeout)});
