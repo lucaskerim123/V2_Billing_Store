@@ -66,12 +66,12 @@ test('new standalone issuance must return both a License Manager ID and one-time
 test('standalone fulfilment does not require the separate License Manager licence-list permission',()=>{
   const sync=read('../src/lib/license-master-sync.ts');
   assert.match(sync,/needsBaseSnapshot=licensedItems\.some/);
-  assert.match(sync,/needsBaseSnapshot\?await masterLicenses\(\):\{licenses:\[\]\}/);
+  assert.match(sync,/needsBaseSnapshot\?await masterLicenses\("billing",customerNumber\):\{licenses:\[\]\}/);
 });
 
 test('fulfilled Billing Store orders are checked against License Manager before being reported successful',()=>{
   const sync=read('../src/lib/license-master-sync.ts');
-  assert.match(sync,/masterLicenses\(\)/);
+  assert.match(sync,/masterLicenses\("billing",customerNumber\)/);
   assert.match(sync,/remoteLicenseActive/);
   assert.match(sync,/existing\.state===\"fulfilled\"&&remoteLicenseActive/);
   assert.doesNotMatch(sync,/if\(priorState===\"fulfilled\"\)return/);
