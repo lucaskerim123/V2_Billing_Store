@@ -1,3 +1,4 @@
+import {configuredMainUrl,isMainApiUrl,resolveMainUrl} from '@/lib/mini-core';
 import {currentExecutionLease,type ExecutionLease} from '@/lib/orbitfs-execution-context';
 import {licenseDb} from '@/lib/license-api';
 import {createHash} from 'node:crypto';
@@ -10,17 +11,19 @@ export function authorityVersion(): 'v1'|'v2' {
  return v;
 }
 export function v2Error(code:string,status=409):never{throw Object.assign(new Error(code),{code,status});}
-export function v2Base(){return BASE;}
+export function v2Base(){return configuredMainUrl(process.env.LICENSE_MASTER_URL);}
 function credential(role:Role){
  const token=String(role==='deployer'?process.env.DEPLOYER_API_TOKEN||'':process.env.BILLING_API_TOKEN||'').trim();
  if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
  return token;
 }
 const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/(?:commerce|account-enforcement|customer-rotate))?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/(?:artifact|history))?)?|installations(?:\/(?:operations|control|lifecycle|history))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
-async function request(path:string,init:RequestInit={},role:Role='billing'){
+async function request(path:string,init:RequestInit={},role:Role='billing',override?:string){
  if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
- const u=new URL(BASE+path);
- if(u.origin!=='https://incendiarynetworks.cc'||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
+ const base=override??await resolveMainUrl(process.env.LICENSE_MASTER_URL);
+ if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);
+ const u=new URL(base+path);
+ if(u.origin!==new URL(base).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
  const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
  if(init.body)headers.set('content-type','application/json');
  const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
@@ -31,19 +34,19 @@ async function failure(response:Response):Promise<never>{
  const requestId=typeof body?.request_id==='string'&&UUID.test(body.request_id)?body.request_id:null;
  throw Object.assign(new Error(code+' (HTTP '+response.status+')'+(requestId?' request '+requestId:'')),{code,status:response.status,requestId});
 }
-export async function v2Json(path:string,init:RequestInit={},role:Role='billing'):Promise<any>{
- const response=await request(path,init,role);if(!response.ok)return failure(response);
+export async function v2Json(path:string,init:RequestInit={},role:Role='billing',base?:string):Promise<any>{
+ const response=await request(path,init,role,base);if(!response.ok)return failure(response);
  const body=await response.json().catch(()=>null);
  if(body?.ok!==true||body.api_version!=='v2')v2Error('V2_RESPONSE_UNVERIFIED',502);
  return body;
 }
-export async function v2Connection(role:Role='billing'){
- const body=await v2Json('/connections',{},role),connection=body.connection;
- if(body.authority!=='orbitfs-license-manager'||body.registry_version!==2||body.source!=='main'||connection?.authority_url!==BASE||connection?.api_version!=='v2'||connection?.credential_type!=='machine'||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes)||!connection.scopes.every((scope:unknown)=>typeof scope==='string')||!Number.isInteger(connection.timeout_ms)||connection.timeout_ms<1000||connection.timeout_ms>60000)v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
+export async function v2Connection(role:Role='billing',base?:string){
+ const body=await v2Json('/connections',{},role,base),connection=body.connection;
+ if(body.authority!=='orbitfs-license-manager'||body.registry_version!==2||body.source!=='main'||!isMainApiUrl(connection?.authority_url)||connection?.api_version!=='v2'||connection?.credential_type!=='machine'||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes)||!connection.scopes.every((scope:unknown)=>typeof scope==='string')||!Number.isInteger(connection.timeout_ms)||connection.timeout_ms<1000||connection.timeout_ms>60000)v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
  return connection;
 }
-export async function v2Health(){
- const state=await v2Json('/health');
+export async function v2Health(base?:string){
+ const state=await v2Json('/health',{},'billing',base);
  if(state.service!=='license-manager'||state.authority!=='orbitfs-license-manager'||state.source!=='main'||state.caller!=='billing_store'||state.database!=='reachable'||state.final_authorization!==false)v2Error('V2_HEALTH_UNVERIFIED',503);
  const cap=(key:string)=>state.capabilities?.[key]?.available===true;
  const maintenance=state.maintenance?.active===true||state.legacy_handover_mode===true||state.handover_target!=null;
