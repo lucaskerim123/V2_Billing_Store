@@ -172,6 +172,9 @@ test('License Manager diagnostics enumerate all registered products instead of a
  assert.doesNotMatch(route,/canonicalProducts/);
  assert.match(route,/const connections=rows\.map/);
  assert.match(route,/License Manager returned no registered products/);
+ assert.match(route,/registryStatus=products.products.length\?"ready":"empty"/);
+ assert.match(route,/registryStatus:"unavailable"\|"empty"\|"ready"="unavailable"/);
+ assert.match(route,/registryStatus,registryError/);
 });
 
 test('Billing Store does not own database migrations; schema changes live in Master Database System',()=>{

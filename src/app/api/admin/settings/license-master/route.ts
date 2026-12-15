@@ -22,9 +22,14 @@ export async function GET(req:Request){
   ]);
   if(error)throw error;
   let products:any={products:[]},pulse:any={};
+  let registryStatus:"unavailable"|"empty"|"ready"="unavailable",registryError:string|null="License Manager product registry unavailable";
   if(health?.reachable&&health?.external_authority_online!==false){
    const [productsResult,pulseResult]=await Promise.allSettled([masterProducts(),masterPulseState()]);
-   if(productsResult.status==="fulfilled")products=productsResult.value;
+   if(productsResult.status==="fulfilled"&&Array.isArray(productsResult.value?.products)){
+    products=productsResult.value;
+    registryStatus=products.products.length?"ready":"empty";
+    registryError=products.products.length?null:"License Manager returned no registered products";
+   }
    if(pulseResult.status==="fulfilled")pulse=pulseResult.value;
   }
   const rows=Array.isArray(products?.products)?products.products:[];
@@ -32,7 +37,7 @@ export async function GET(req:Request){
   const masterKeys=new Set(rows.flatMap((master:any)=>[master.code,master.product_code,master.slug].map((value:any)=>String(value||"").trim().toLowerCase()).filter(Boolean)));
   for(const localProduct of local){const code=String(localProduct.license_product_key||"").trim().toLowerCase();if(code&&!masterKeys.has(code))connections.push({code,master:null,local:localProduct,connected:false});}
   const configuredUrl=core?.selectedUrl??await getMasterApiUrl().catch(()=>MAIN_API_URLS[0]);
-  return Response.json({connection:data,configuredUrl,masterPanelUrl:"https://lm.incendiarynetworks.cc",apiVersion:authorityVersion(),apiOptions:MAIN_API_URLS.map((value,index)=>({label:index===0?"Main API V2 — canonical":"Main API V2 — alternate",value})),selectedMode:core?.mode??null,connections,masterProducts:rows,pulse,health,officialConnections,canSave,coreAvailable:Boolean(core),coreRevision:core?.revision??null,coreSyncState:core?.syncState??"unavailable",receipts:core?.receipts??{}},{headers:{"cache-control":"no-store"}});
+  return Response.json({connection:data,configuredUrl,masterPanelUrl:"https://lm.incendiarynetworks.cc",apiVersion:authorityVersion(),apiOptions:MAIN_API_URLS.map((value,index)=>({label:index===0?"Main API V2 — canonical":"Main API V2 — alternate",value})),selectedMode:core?.mode??null,connections,masterProducts:rows,registryStatus,registryError,pulse,health,officialConnections,canSave,coreAvailable:Boolean(core),coreRevision:core?.revision??null,coreSyncState:core?.syncState??"unavailable",receipts:core?.receipts??{}},{headers:{"cache-control":"no-store"}});
 
  }catch(e:any){return Response.json({error:cleanError(e)},{status:Number(e?.status)||502,headers:{"cache-control":"no-store"}})}
 }
