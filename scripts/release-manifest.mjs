@@ -26,16 +26,7 @@ if (requestedBase) {
 }
 
 let latestTag = "";
-if (!baseSha) {
-  try {
-    latestTag = git(["describe", "--tags", "--abbrev=0", "HEAD"]);
-    baseSha = git(["rev-parse", latestTag]);
-    baseSource = "latest-tag";
-  } catch {
-    latestTag = "";
-    baseSha = "";
-  }
-}
+if (!baseSha) baseSource = 'repository-root';
 
 let commitLines = [];
 let changedFiles = [];

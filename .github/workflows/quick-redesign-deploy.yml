@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: v2-billing-quick
+  group: v2-billing-production
   # Never cancel a deployment after Vercel may already have accepted it. A cancelled
   # run still consumes a deployment, and the replacement run would create another.
   cancel-in-progress: false
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment:
       name: production
 
@@ -29,70 +29,52 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
     steps:
-      - name: Check active GitHub profile
+      - name: Authorize manual MAIN deployment
         id: profile
         shell: bash
-        env:
-          EXPECTED_GITHUB_PROFILE: primary
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            test "$GITHUB_REF" = "refs/heads/main"
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-            echo "Manual standby preparation approved for this repository only."
-            exit 0
-          fi
-          response="$(curl --fail --silent --show-error --retry 2 --retry-delay 2 https://dev.incendiarynetworks.cc/api/github-profile)"
-          active="$(node -e 'const x=JSON.parse(process.argv[1]); process.stdout.write(String(x.profile||""))' "$response")"
-          echo "Active GitHub profile: $active"
-          echo "Expected for this repository: $EXPECTED_GITHUB_PROFILE"
-          if [ "$active" != "$EXPECTED_GITHUB_PROFILE" ]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Inactive GitHub profile. This workflow will not access source, scan, build or deploy production."
-            exit 0
-          fi
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_REPOSITORY" = "lucaskerim123/V2_Billing_Store"
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve main branch
-        if: steps.profile.outputs.deploy == 'true'
-        id: branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "${GITHUB_EVENT_NAME}" = "workflow_dispatch"
-          echo "name=main" >> "$GITHUB_OUTPUT"
-          echo "TARGET_BRANCH=main" >> "$GITHUB_ENV"
-          echo "Quick Deploy source is fixed to main."
-
-      - name: Checkout selected branch
+      - name: Checkout complete MAIN history at authorized commit
         if: steps.profile.outputs.deploy == 'true'
         uses: actions/checkout@v6
         with:
-          ref: refs/heads/${{ steps.branch.outputs.name }}
-          fetch-depth: 1
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
-      - name: Verify quick-deploy source
+      - name: Use Node 22
         if: steps.profile.outputs.deploy == 'true'
-        id: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "${GITHUB_EVENT_NAME}" = "workflow_dispatch"
-          test -n "$VERCEL_TOKEN"
-          test -n "$VERCEL_ORG_ID"
-          test -n "$VERCEL_PROJECT_ID"
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Verify exact latest MAIN source
+        if: steps.profile.outputs.deploy == 'true'
+        run: node scripts/manual-vercel-production.mjs verify-source
 
-          actual_branch="$(git branch --show-current)"
-          test "$actual_branch" = "$TARGET_BRANCH"
+      - name: Resolve actual promoted production baseline
+        if: steps.profile.outputs.deploy == 'true'
+        id: production_state
+        run: node scripts/manual-vercel-production.mjs state
 
-          commit="$(git rev-parse HEAD)"
-          remote_commit="$(git ls-remote --exit-code --heads origin "refs/heads/$TARGET_BRANCH" | awk '{print $1}')"
-          test -n "$remote_commit"
-          test "$commit" = "$remote_commit"
+      - name: Generate cumulative change manifest
+        if: steps.profile.outputs.deploy == 'true'
+        env:
+          RELEASE_BASE_SHA: ${{ steps.production_state.outputs.deployed_sha }}
+        run: node scripts/release-manifest.mjs
 
-          echo "branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Quick Deploy source: $TARGET_BRANCH @ $commit"
+      - name: Upload cumulative change manifest
+        if: steps.profile.outputs.deploy == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-change-set-${{ github.sha }}
+          path: release-manifest.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Install pinned Vercel CLI
         if: ${{ steps.profile.outputs.deploy == 'true' }}
@@ -156,6 +138,17 @@ jobs:
           if(project.projectId!==process.env.VERCEL_PROJECT_ID) throw new Error('Vercel project mismatch');
           NODE
 
+      - name: Install locked dependencies and run focused production checks
+        if: steps.profile.outputs.deploy == 'true'
+        run: |
+          npm ci
+          node scripts/prepare-supabase-migrations.mjs .orbitfs-supabase/supabase/migrations
+          node scripts/check-base-install-contract.mjs
+          node scripts/check-base-lifecycle-contract.mjs
+          node --test scripts/license-status-contract.test.mjs scripts/account-enforcement-immediate-sync.test.mjs scripts/main-proxy.test.mjs scripts/orbitfs-release-stage-boundaries.test.mjs scripts/manual-vercel-production.test.mjs
+          npm run test:product-agnostic
+          npm audit --omit=dev --audit-level=high
+
       - name: Build quick-deploy artifact without deploying
         if: ${{ steps.profile.outputs.deploy == 'true' }}
         run: vercel build --prod --yes --token="$VERCEL_TOKEN" --scope="$VERCEL_SCOPE"
@@ -173,81 +166,17 @@ jobs:
           if(Number(config.version)!==3) throw new Error('Unexpected Vercel Build Output API version');
           NODE
 
-      - name: Recheck active profile immediately before production deployment
+      - name: Stage verified production artifact
         if: steps.profile.outputs.deploy == 'true'
-        shell: bash
+        id: stage
         env:
-          EXPECTED_GITHUB_PROFILE: primary
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            test "$GITHUB_REF" = "refs/heads/main"
-            echo "Manual standby service deployment allowed before cutover."
-            exit 0
-          fi
-          response="$(curl --fail --silent --show-error --retry 2 --retry-delay 2 --max-time 15 https://dev.incendiarynetworks.cc/api/github-profile)"
-          active="$(node -e 'const value=JSON.parse(process.argv[1]);process.stdout.write(String(value.profile||""))' "$response")"
-          if [ "$active" != "$EXPECTED_GITHUB_PROFILE" ]; then
-            echo "::error::Production deployment blocked: active profile is $active, repository requires $EXPECTED_GITHUB_PROFILE."
-            exit 1
-          fi
+          BASELINE_ID: ${{ steps.production_state.outputs.baseline_id }}
+        run: node scripts/manual-vercel-production.mjs stage
 
-      - name: Deploy validated quick artifact to production
-        id: deploy
-        if: ${{ steps.profile.outputs.deploy == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Return the deployment URL immediately, then track its actual state.
-          # Vercel can BLOCK a deployment for private-repo collaboration policy;
-          # waiting in the CLI previously exhausted the entire 20-minute job.
-          if ! deployment_url="$(timeout 8m vercel deploy --prebuilt --archive=tgz --prod --yes --no-wait \
-            --token="$VERCEL_TOKEN" \
-            --scope="$VERCEL_SCOPE" \
-            --meta "githubCommitSha=${{ steps.source.outputs.commit }}" \
-            --meta "githubCommitRef=${{ steps.source.outputs.branch }}" \
-            --meta "githubOrg=lucaskerim123" \
-            --meta "githubRepo=V2_Billing_Store")"; then
-            echo "::error::Vercel submission failed or exceeded 8 minutes. Inspect Vercel before retrying to avoid duplicate production deployments."
-            exit 1
-          fi
-          case "$deployment_url" in
-            https://*) ;;
-            *)
-              echo "::error::Vercel did not return a production deployment URL"
-              exit 1
-              ;;
-          esac
-          # Only READY is success. BLOCKED is commonly caused by an unlinked
-          # private GitHub commit author on Vercel Hobby projects.
-          deployment_host="${deployment_url#https://}"
-          deployment_host="${deployment_host%%/*}"
-          for attempt in $(seq 1 36); do
-            response="$(curl --fail --silent --show-error --retry 2 --max-time 15 \
-              --header "Authorization: Bearer $VERCEL_TOKEN" \
-              "https://api.vercel.com/v13/deployments/$deployment_host?teamId=$VERCEL_ORG_ID")" || {
-              echo "::error::Could not inspect submitted Vercel deployment. Verify its state manually before retrying."
-              exit 1
-            }
-            state="$(node -e 'const d=JSON.parse(process.argv[1]); process.stdout.write(String(d.readyState||d.state||"UNKNOWN"))' "$response")"
-            echo "Vercel deployment state: $state (attempt $attempt/36)"
-            case "$state" in
-              READY) break ;;
-              BLOCKED)
-                echo "::error::Vercel BLOCKED this production deployment. Check Vercel project collaboration / connected GitHub identity for private repository lucaskerim123/V2_Billing_Store."
-                exit 1 ;;
-              ERROR|CANCELED)
-                echo "::error::Vercel deployment ended in state $state."
-                exit 1 ;;
-              *) sleep 10 ;;
-            esac
-          done
-          test "$state" = "READY" || {
-            echo "::error::Vercel deployment is not READY after six minutes. Inspect its status before retrying."
-            exit 1
-          }
-          echo "url=$deployment_url" >> "$GITHUB_OUTPUT"
-          echo "Quick deployment completed."
-          echo "Branch: ${{ steps.source.outputs.branch }}"
-          echo "Commit: ${{ steps.source.outputs.commit }}"
-          echo "Deployment: $deployment_url"
+      - name: Promote exact verified candidate and confirm production
+        if: steps.profile.outputs.deploy == 'true'
+        env:
+          CANDIDATE_URL: ${{ steps.stage.outputs.url }}
+          CANDIDATE_ID: ${{ steps.stage.outputs.id }}
+          PREVIOUS_PRODUCTION_ID: ${{ steps.stage.outputs.previous_id }}
+        run: node scripts/manual-vercel-production.mjs promote

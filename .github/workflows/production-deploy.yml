@@ -9,7 +9,7 @@ permissions:
 
 concurrency:
   group: v2-billing-production
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -22,26 +22,18 @@ jobs:
       VERCEL_TOKEN: ${{ secrets.MAIN_VERCEL_TOKEN || secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: team_W3fS0X03YCjNkD2BoqRj6Uld
       VERCEL_PROJECT_ID: prj_3ARdg4cRikU2OiMeZjZDvQ3JuEZd
-      VERCEL_CLI_VERSION: 59.6.2
+      VERCEL_CLI_VERSION: 59.23.1
       SUPABASE_PROJECT_ID: hdwijbdxmpwlltnfrbsc
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
     steps:
-      - name: Check active GitHub profile
+      - name: Authorize manual MAIN deployment
         id: profile
         shell: bash
-        env:
-          EXPECTED_GITHUB_PROFILE: primary
         run: |
           set -euo pipefail
-          response="$(curl --fail --silent --show-error --retry 2 --retry-delay 2 https://incendiarynetworks.cc/api/v1/github-profile)"
-          active="$(node -e 'const x=JSON.parse(process.argv[1]); process.stdout.write(String(x.profile||""))' "$response")"
-          echo "Active GitHub profile: $active"
-          echo "Expected for this repository: $EXPECTED_GITHUB_PROFILE"
-          if [ "$active" != "$EXPECTED_GITHUB_PROFILE" ]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Inactive GitHub profile. This workflow will not access source, scan, build or deploy production."
-            exit 0
-          fi
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_REPOSITORY" = "lucaskerim123/V2_Billing_Store"
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout complete repository history at selected commit
@@ -104,65 +96,22 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Resolve currently deployed production commit
+      - name: Resolve actual promoted production baseline
         if: steps.profile.outputs.deploy == 'true'
-        id: production_base
-        shell: bash
-        run: |
-          set -euo pipefail
-          response="$(curl --fail --silent --show-error \
-            -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v6/deployments?projectId=$VERCEL_PROJECT_ID&teamId=$VERCEL_ORG_ID&target=production&state=READY&limit=1")"
-          base_sha="$(printf '%s' "$response" | jq -r '.deployments[0].meta.githubCommitSha // empty')"
-          if [ -z "$base_sha" ]; then
-            echo "::error::Could not resolve the Git commit currently deployed to Vercel production."
-            exit 1
-          fi
-          git cat-file -e "$base_sha^{commit}"
-          relation="diverged"
-          if [ "$base_sha" = "$GITHUB_SHA" ]; then
-            relation="current"
-          elif git merge-base --is-ancestor "$base_sha" "$GITHUB_SHA"; then
-            relation="ancestor"
-          fi
-          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
-          echo "relation=$relation" >> "$GITHUB_OUTPUT"
-          echo "RELEASE_BASE_SHA=$base_sha" >> "$GITHUB_ENV"
-          echo "Production base: $base_sha"
-          echo "Selected main:   $GITHUB_SHA"
-          echo "Relationship:    $relation"
-          if [ "$relation" = "diverged" ]; then
-            echo "::notice::Production was deployed from a retired non-main branch. Comparing its exact tree against current main for this migration deploy."
-          fi
-          echo "Main commits not contained in the current production commit:"
-          git log --reverse --oneline "$base_sha..$GITHUB_SHA"
+        id: production_state
+        run: node scripts/manual-vercel-production.mjs state
 
-      - name: Verify complete pending change-set
-        if: steps.profile.outputs.deploy == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          base="${{ steps.production_base.outputs.base_sha }}"
-          count="$(git rev-list --count "$base..$GITHUB_SHA")"
-          echo "Main commits not contained in production: $count"
-          if git diff --quiet "$base" "$GITHUB_SHA"; then
-            echo "No source-tree changes are pending; production content already matches selected main."
-          else
-            echo "Changed files between current production tree and selected main:"
-            git diff --name-status "$base" "$GITHUB_SHA"
-          fi
-
-      - name: Generate cumulative production change-set manifest
+      - name: Generate cumulative change manifest
         if: steps.profile.outputs.deploy == 'true'
         env:
-          RELEASE_BASE_SHA: ${{ steps.production_base.outputs.base_sha }}
+          RELEASE_BASE_SHA: ${{ steps.production_state.outputs.deployed_sha }}
         run: node scripts/release-manifest.mjs
 
-      - name: Upload release/change-set manifest
+      - name: Upload cumulative change manifest
         if: steps.profile.outputs.deploy == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: production-release-${{ github.sha }}
+          name: production-change-set-${{ github.sha }}
           path: release-manifest.json
           if-no-files-found: error
           retention-days: 90
@@ -256,35 +205,17 @@ jobs:
           if(Number(config.version)!==3) throw new Error('Unexpected Vercel Build Output API version');
           NODE
 
-      - name: Report validated production change-set before deployment
+      - name: Stage verified production artifact
         if: steps.profile.outputs.deploy == 'true'
-        run: |
-          base="${{ steps.production_base.outputs.base_sha }}"
-          count="$(git rev-list --count "$base..$GITHUB_SHA")"
-          echo "All production checks passed; Vercel deployment is the final step."
-          echo "Previous production commit: $base"
-          echo "Previous relationship:      ${{ steps.production_base.outputs.relation }}"
-          echo "New production commit:      $GITHUB_SHA"
-          echo "Main commits not in prior production: $count"
+        id: stage
+        env:
+          BASELINE_ID: ${{ steps.production_state.outputs.baseline_id }}
+        run: node scripts/manual-vercel-production.mjs stage
 
-      - name: Deploy exact validated prebuilt artifact to Vercel production
+      - name: Promote exact verified candidate and confirm production
         if: steps.profile.outputs.deploy == 'true'
-        id: deploy
-        shell: bash
-        run: |
-          set -euo pipefail
-          deployment_url="$(vercel deploy --prebuilt --archive=tgz --prod --yes \
-            --token="$VERCEL_TOKEN" \
-            --scope="$VERCEL_ORG_ID" \
-            --meta "githubCommitSha=$GITHUB_SHA" \
-            --meta "githubCommitRef=main" \
-            --meta "githubOrg=lucaskerim123" \
-            --meta "githubRepo=V2_Billing_Store")"
-          case "$deployment_url" in
-            https://*) ;;
-            *) echo "::error::Vercel did not return a production deployment URL"; exit 1 ;;
-          esac
-          echo "url=$deployment_url" >> "$GITHUB_OUTPUT"
-          echo "Production deployment completed."
-          echo "Commit: $GITHUB_SHA"
-          echo "Deployment: $deployment_url"
+        env:
+          CANDIDATE_URL: ${{ steps.stage.outputs.url }}
+          CANDIDATE_ID: ${{ steps.stage.outputs.id }}
+          PREVIOUS_PRODUCTION_ID: ${{ steps.stage.outputs.previous_id }}
+        run: node scripts/manual-vercel-production.mjs promote
