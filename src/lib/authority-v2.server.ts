@@ -27,8 +27,10 @@ async function request(path:string,init:RequestInit={},role:Role='billing',overr
  if(u.origin!==new URL(BASE).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
  const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
  let identity='';try{identity=(await requestHeaders()).get('x-vercel-oidc-token')||'';}catch{/* Outside request context. */}
- identity=identity||String(process.env.VERCEL_OIDC_TOKEN||'');
- if(identity){headers.set('x-orbitfs-system',role==='deployer'?'customer_deployer':'billing_store');headers.set('x-orbitfs-workload-identity',identity);}
+ // Always declare the expected role so the authority rejects a mismatched key.
+ // A legacy shared key or a Billing-to-deployer delegation needs signed current-request identity.
+ headers.set('x-orbitfs-system',role==='deployer'?'customer_deployer':'billing_store');
+ if(identity)headers.set('x-orbitfs-workload-identity',identity);
  if(init.body)headers.set('content-type','application/json');
  const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
  const send=(base:string,probe=false)=>{if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);return fetch(new URL(base+(probe?'/health':path)),{method:probe?'GET':init.method||'GET',body:probe?undefined:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(probe?5000:timeout)]):AbortSignal.timeout(probe?5000:timeout)});};

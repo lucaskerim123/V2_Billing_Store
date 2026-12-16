@@ -20,3 +20,6 @@ Customer runtime configuration: manual Base deployment and Update identity confi
 MAIN Billing runtime now requires V2 and defaults to it. Source discovery and routing are version-neutral. Customer runtime API selection and Base/Engine source remain separate and unchanged. Dedicated billing and deployer credentials are required; no V1 retry. Manual deployment only after the authority is ready.
 
 MAIN uses the existing credential environment names, now populated with scoped V2 managed keys. No legacy bearer or fallback authentication is accepted.
+
+### Individual MAIN credentials
+Set `MASTER_API_TOKEN` to the Billing Store's own License Manager-issued LM2 key and `MINI_CORE_API` to its own registered MC2 key. Use matching values in MAIN repository Actions secrets and MAIN Vercel Production. Billing requests authenticate as the key's enrolled identity. Embedded customer execution remains a narrower delegated role requiring signed current-request workload identity, enforced by License Manager; a missing identity must not silently turn an executor operation into a Billing operation. Legacy credentials are compatibility only.
