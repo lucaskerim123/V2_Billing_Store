@@ -1,5 +1,5 @@
 import {headers as requestHeaders} from 'next/headers';
-import {configuredMainUrl,isMainApiUrl,resolveMainUrl} from '@/lib/mini-core';
+import {configuredMainUrl,isMainApiUrl,fetchMainWithRecovery} from '@/lib/mini-core';
 import {currentExecutionLease,type ExecutionLease} from '@/lib/orbitfs-execution-context';
 import {licenseDb} from '@/lib/license-api';
 import {createHash} from 'node:crypto';
@@ -21,17 +21,16 @@ function credential(role:Role){
 const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/(?:commerce|account-enforcement|customer-rotate))?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/(?:artifact|history))?)?|installations(?:\/(?:operations|control|lifecycle|history))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
 async function request(path:string,init:RequestInit={},role:Role='billing',override?:string){
  if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
- const base=override??await resolveMainUrl(process.env.LICENSE_MASTER_URL);
- if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);
- const u=new URL(base+path);
- if(u.origin!==new URL(base).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
+ const u=new URL(BASE+path);
+ if(u.origin!==new URL(BASE).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
  const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
  let identity='';try{identity=(await requestHeaders()).get('x-vercel-oidc-token')||'';}catch{/* Outside request context. */}
  identity=identity||String(process.env.VERCEL_OIDC_TOKEN||'');
  if(identity){headers.set('x-orbitfs-system',role==='deployer'?'customer_deployer':'billing_store');headers.set('x-orbitfs-workload-identity',identity);}
  if(init.body)headers.set('content-type','application/json');
  const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
- return fetch(u,{method:init.method||'GET',body:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal??AbortSignal.timeout(timeout)});
+ const send=(base:string,probe=false)=>{if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);return fetch(new URL(base+(probe?'/health':path)),{method:probe?'GET':init.method||'GET',body:probe?undefined:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(probe?5000:timeout)]):AbortSignal.timeout(probe?5000:timeout)});};
+ return fetchMainWithRecovery({configured:process.env.LICENSE_MASTER_URL,override,method:init.method||'GET',send:base=>send(base),probe:base=>send(base,true),signal:init.signal??undefined,verify:state=>state?.ok===true&&state.api_version==='v2'&&state.service==='license-manager'&&state.authority==='orbitfs-license-manager'&&state.source==='main'&&state.caller===(role==='billing'?'billing_store':'customer_deployer')&&state.database==='reachable'&&state.final_authorization===false});
 }
 async function failure(response:Response):Promise<never>{
  const body=await response.json().catch(()=>null),code=typeof body?.code==='string'&&/^(?:[A-Z][A-Z0-9_]{0,79}|OFS-[0-9]{4})$/.test(body.code)?body.code:'V2_AUTHORITY_UNAVAILABLE';
