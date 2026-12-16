@@ -65,4 +65,4 @@ The repository can be imported into a different Vercel account/team without chan
 `vercel.json` schedules `/api/admin/license-master/reconcile` at 17:05 UTC. The route requires `CRON_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`. Legacy mail automation and delivery scheduling have been retired.
 
 ## MAIN V2 canonical credentials
-Use `MASTER_API_TOKEN` (License Manager-issued individual system-scoped `lm2_` key, with verified Vercel workload identity for billing and customer_deployer) and `MINI_CORE_API` (Billing-only dedicated caller secret). `MINI_CORE_URL` is hardcoded in source. During migration only, legacy `BILLING_API_TOKEN` and `DEPLOYER_API_TOKEN` are accepted when the canonical value is not LM2-format; `MINI_CORE_API_TOKEN` is accepted only if `MINI_CORE_API` is absent. No fallback on authority rejection. Existing credentials must be preserved until the new values are verified. Legacy V1 code must not reuse the shared LM2 credential.
+Use the individual registered `MINI_CORE_API` (MC2) key for MAIN Billing only; no legacy alias is read.

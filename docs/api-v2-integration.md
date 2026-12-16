@@ -23,3 +23,6 @@ MAIN uses the existing credential environment names, now populated with scoped V
 
 ### Individual MAIN credentials
 Set `MASTER_API_TOKEN` to the Billing Store's own License Manager-issued LM2 key and `MINI_CORE_API` to its own registered MC2 key. Use matching values in MAIN repository Actions secrets and MAIN Vercel Production. Billing requests authenticate as the key's enrolled identity. Embedded customer execution remains a narrower delegated role requiring signed current-request workload identity, enforced by License Manager; a missing identity must not silently turn an executor operation into a Billing operation. Legacy credentials are compatibility only.
+
+### Canonical credential cutover
+MAIN V2 reads only `MASTER_API_TOKEN` and `MINI_CORE_API`. Install the Billing Store's own individual LM2 and registered MC2 values in repository secrets and Vercel Production before manual deployment. No legacy fallback is selected. Explicitly legacy V1 helpers remain separate and are not V2 credential consumers.

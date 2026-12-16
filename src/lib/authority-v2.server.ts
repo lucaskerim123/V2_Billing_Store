@@ -13,10 +13,9 @@ export function authorityVersion(): 'v1'|'v2' {
 }
 export function v2Error(code:string,status=409):never{throw Object.assign(new Error(code),{code,status});}
 export function v2Base(){return configuredMainUrl(process.env.LICENSE_MASTER_URL);}
-function credential(role:Role){
- // One MAIN LM2 key, with distinct signed billing/deployer workload roles.
- const primary=String(process.env.MASTER_API_TOKEN||'').trim();
- const token=/^lm2_[A-Za-z0-9_-]{43}$/.test(primary)?primary:String(role==='deployer'?process.env.DEPLOYER_API_TOKEN||'':process.env.BILLING_API_TOKEN||'').trim();
+function credential(){
+ // One individual MAIN Billing LM2 key; License Manager authorizes its signed delegated executor.
+ const token=String(process.env.MASTER_API_TOKEN||'').trim();
  if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
  return token;
 }
@@ -25,7 +24,7 @@ async function request(path:string,init:RequestInit={},role:Role='billing',overr
  if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
  const u=new URL(BASE+path);
  if(u.origin!==new URL(BASE).origin||!u.pathname.startsWith('/api/v2/')||!routes.test(u.pathname.slice(7))||u.username||u.password||u.hash)v2Error('V2_ROUTE_NOT_SUPPORTED',400);
- const headers=new Headers({authorization:'Bearer '+credential(role),accept:'application/json'});
+ const headers=new Headers({authorization:'Bearer '+credential(),accept:'application/json'});
  let identity='';try{identity=(await requestHeaders()).get('x-vercel-oidc-token')||'';}catch{/* Outside request context. */}
  // Always declare the expected role so the authority rejects a mismatched key.
  // A legacy shared key or a Billing-to-deployer delegation needs signed current-request identity.
