@@ -14,7 +14,9 @@ export function authorityVersion(): 'v1'|'v2' {
 export function v2Error(code:string,status=409):never{throw Object.assign(new Error(code),{code,status});}
 export function v2Base(){return configuredMainUrl(process.env.LICENSE_MASTER_URL);}
 function credential(role:Role){
- const token=String(role==='deployer'?process.env.DEPLOYER_API_TOKEN||'':process.env.BILLING_API_TOKEN||'').trim();
+ // One MAIN LM2 key, with distinct signed billing/deployer workload roles.
+ const primary=String(process.env.MASTER_API_TOKEN||'').trim();
+ const token=/^lm2_[A-Za-z0-9_-]{43}$/.test(primary)?primary:String(role==='deployer'?process.env.DEPLOYER_API_TOKEN||'':process.env.BILLING_API_TOKEN||'').trim();
  if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
  return token;
 }

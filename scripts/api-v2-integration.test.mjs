@@ -14,3 +14,5 @@ test('MAIN Billing uses V2 and neutral source discovery',()=>{
  assert.doesNotMatch(proxy,/incendiarynetworks\.cc\/api\/v1\/source-configuration/);
  assert.match(routing,/https:\/\/incendiarynetworks\.cc\/api\/source-routing/);
 });
+
+test('MAIN V2 uses canonical master and Mini Core credentials without merging workload roles',()=>{const s=read('src/lib/authority-v2.server.ts'),m=read('src/lib/mini-core.server.ts'),u=read('src/lib/mini-core.ts');assert.match(s,/process\.env\.MASTER_API_TOKEN/);assert.match(s,/customer_deployer/);assert.match(s,/billing_store/);assert.match(m,/process\.env\.MINI_CORE_API\|\|process\.env\.MINI_CORE_API_TOKEN/);assert.match(u,/MINI_CORE_URL='https:\/\/lpopvzrgxsfedzkvjpac\.supabase\.co\/functions\/v1\/mini-core'/);});

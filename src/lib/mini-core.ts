@@ -1,5 +1,6 @@
 // Public connection state only; no credentials are ever used for discovery.
-export const CORE_URL='https://lpopvzrgxsfedzkvjpac.supabase.co/functions/v1/mini-core';
+export const MINI_CORE_URL='https://lpopvzrgxsfedzkvjpac.supabase.co/functions/v1/mini-core';
+export const CORE_URL=MINI_CORE_URL; // compatibility export, not an environment override
 export const MAIN_API_URLS=['https://incendiarynetworks.cc/api/v2','https://panel.incendiarynetworks.cc/api/v2'] as const;
 export function isMainApiUrl(value:unknown):value is typeof MAIN_API_URLS[number]{return typeof value==='string'&&MAIN_API_URLS.some(url=>url===value);}
 export function configuredMainUrl(value:unknown){const url=typeof value==='string'?value.trim():'';if(!url)return MAIN_API_URLS[0];if(!isMainApiUrl(url))throw Error('Unapproved MAIN V2 URL');return url;}
