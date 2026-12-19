@@ -1,3 +1,4 @@
+import {TIMEOUT} from './timeout-policy.mjs';
 // The old Main Vercel hostname is retained only as a legacy entry. Browser
 // navigations always move to the stable Billing hostname after the License Manager
 // confirms that the active Production service is ready. No API or payment calls are forwarded.
@@ -21,7 +22,7 @@ export async function standbyStoreUrl(
   for(const authority of AUTHORITIES){
     try{
       const response=await get(authority,{
-        cache:'no-store',signal:AbortSignal.timeout(3500),
+        cache:'no-store',signal:AbortSignal.timeout(TIMEOUT.routingBudget),
         headers:{accept:'application/json'}
       });
       if(!response.ok)continue;

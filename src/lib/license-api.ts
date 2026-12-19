@@ -1,3 +1,4 @@
+import {authorityReadTimeout,timeoutSignal} from './timeout-policy.mjs';
 import {createClient as createSupabaseClient} from "@supabase/supabase-js";
 import {masterValidate,masterIssue,masterControl} from "@/lib/master-api";
 import {createClient as createBrowserSupabaseClient} from "@/lib/supabase";
@@ -12,14 +13,12 @@ function environmentValue(value:string|undefined){
 }
 const url=environmentValue(process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/,"");
 const key=environmentValue(process.env.SUPABASE_SECRET_KEY)||environmentValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
-const SUPABASE_REQUEST_TIMEOUT_MS=Math.min(15000,Math.max(1000,Number(process.env.SUPABASE_REQUEST_TIMEOUT_MS||8000)));
+const SUPABASE_REQUEST_TIMEOUT_MS=authorityReadTimeout(process.env.SUPABASE_REQUEST_TIMEOUT_MS);
 
 async function boundedFetch(input:RequestInfo|URL,init?:RequestInit){
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),SUPABASE_REQUEST_TIMEOUT_MS);
-  try{return await fetch(input,{...init,signal:init?.signal||controller.signal,cache:"no-store"})}
-  catch(e:any){if(e?.name==="AbortError")throw new Error(`Supabase request timed out after ${SUPABASE_REQUEST_TIMEOUT_MS}ms`);throw e}
-  finally{clearTimeout(timer)}
+  const parent=init?.signal??(input instanceof Request?input.signal:undefined);
+  try{return await fetch(input,{...init,signal:timeoutSignal(SUPABASE_REQUEST_TIMEOUT_MS,parent),cache:"no-store"})}
+  catch(e:any){if(!parent?.aborted&&["AbortError","TimeoutError"].includes(e?.name))throw new Error(`Supabase request timed out after ${SUPABASE_REQUEST_TIMEOUT_MS}ms`);throw e}
 }
 
 export const licenseDb=()=>{

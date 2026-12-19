@@ -1,3 +1,4 @@
+import {TIMEOUT,timeoutSignal,providerTimeout} from './timeout-policy.mjs';
 import {currentExecutionLease} from "@/lib/orbitfs-execution-context";
 import {runTrackedLifecycleMutation} from "@/lib/orbitfs-base-operations";
 import {randomUUID} from "node:crypto";
@@ -64,7 +65,7 @@ async function installationVercelApi(install:any,path:string,init:RequestInit={}
   const token=String(await serviceRpc("service_orbitfs_provider_secret",{p_user_id:install.auth_user_id,p_provider:"vercel",p_key:"access_token"})||"").trim();
   if(!token)throw Object.assign(new Error("Vercel API access is not connected"),{status:409,code:"VERCEL_NOT_CONNECTED"});
   const url=new URL(path,VERCEL_API);if(install.vercel_team_id)url.searchParams.set("teamId",String(install.vercel_team_id));
-  const r=await fetch(url,{...init,headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})},cache:"no-store"});
+  const r=await fetch(url,{...init,signal:timeoutSignal(providerTimeout(init.method),init.signal),headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})},cache:"no-store"});
   if(!r.ok)throw Object.assign(new Error(`Vercel API ${r.status}: ${await r.text()}`),{status:r.status>=500?502:r.status,code:"VERCEL_LIFECYCLE_FAILED"});
   return r.status===204?null:r.json();
 }
@@ -160,13 +161,13 @@ async function removeOrbitfsStorage(install:any){
   const secret=await customerSupabaseServerKey(install);
   const base=`https://${install.supabase_project_ref}.supabase.co/storage/v1`;
   const headers={authorization:`Bearer ${secret}`,apikey:secret,"content-type":"application/json"};
-  const empty=await fetch(`${base}/bucket/${encodeURIComponent(STORAGE_BUCKET)}/empty`,{method:"POST",headers,signal:AbortSignal.timeout(30000)});
+  const empty=await fetch(`${base}/bucket/${encodeURIComponent(STORAGE_BUCKET)}/empty`,{method:"POST",headers,signal:AbortSignal.timeout(TIMEOUT.providerWrite)});
   const emptyError=empty.ok?"":await empty.text();
   if(empty.status===404||/NoSuchBucket|Bucket not found/i.test(emptyError))return {removed:false,missing:true};
   if(!empty.ok)throw Object.assign(new Error(`Supabase Storage empty failed (${empty.status}): ${emptyError}`),{status:502,code:"STORAGE_EMPTY_FAILED"});
   let last="";
   for(let attempt=0;attempt<8;attempt++){
-    const del=await fetch(`${base}/bucket/${encodeURIComponent(STORAGE_BUCKET)}`,{method:"DELETE",headers,signal:AbortSignal.timeout(30000)});
+    const del=await fetch(`${base}/bucket/${encodeURIComponent(STORAGE_BUCKET)}`,{method:"DELETE",headers,signal:AbortSignal.timeout(TIMEOUT.providerWrite)});
     const deleteError=del.ok?"":await del.text();
     if(del.ok||del.status===404||/NoSuchBucket|Bucket not found/i.test(deleteError))return {removed:del.ok,missing:!del.ok};
     last=deleteError;

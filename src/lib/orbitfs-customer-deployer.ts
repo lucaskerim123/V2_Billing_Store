@@ -1,3 +1,4 @@
+import {TIMEOUT} from './timeout-policy.mjs';
 import {authorityVersion,v2HistoricalRelease,installationIdentity} from '@/lib/authority-v2.server';
 import {resolveDeploymentSettings,deploymentSettingsMatch} from "@/lib/orbitfs-deployment-settings.mjs";
 import {providerBuildObservation,createDeploymentIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
@@ -114,14 +115,14 @@ async function uploadVercelDeploymentFiles(userId:string,files:Array<{file:strin
       method:"POST",
       headers:{authorization:`Bearer ${token}`,"content-type":"application/octet-stream","content-length":String(bytes.length),"x-vercel-digest":digest},
       body:new Uint8Array(bytes),
-      signal:AbortSignal.timeout(30000)
+      signal:AbortSignal.timeout(TIMEOUT.upload)
     });
     if(!response.ok&&response.status===404){
       response=await fetch(requestUrl("/v2/now/files"),{
         method:"POST",
         headers:{authorization:`Bearer ${token}`,"content-type":"application/octet-stream","content-length":String(bytes.length),"x-now-digest":digest},
         body:new Uint8Array(bytes),
-        signal:AbortSignal.timeout(30000)
+        signal:AbortSignal.timeout(TIMEOUT.upload)
       });
     }
     if(!response.ok&&response.status!==409){
@@ -704,7 +705,7 @@ async function registerInstalledBaseRoute(baseUrl:string,install:any,deploymentI
     headers:{"content-type":"application/json","x-orbitfs-db-secret":secret,"x-orbitfs-installation-id":String(install.installation_id||"")},
     body:JSON.stringify({installationRoute:"billing_store",registeredBy:"billing_store",deploymentId,projectId:String(install.vercel_project_id||"")}),
     cache:"no-store",
-    signal:AbortSignal.timeout(30000)
+    signal:AbortSignal.timeout(TIMEOUT.normalWrite)
   });
   const body:any=await response.json().catch(()=>({}));
   if(!response.ok)fail(`Deployed Base setup registration returned HTTP ${response.status}. Verify the recorded runtime and setup route.`,response.status<500?response.status:502,"BASE_SETUP_ROUTE_REGISTRATION_FAILED",response.status>=500);
@@ -1098,7 +1099,7 @@ async function sharedEngineHostHealthy(hostUrl:string){
   const url=String(hostUrl||"").trim();
   if(!/^https?:\/\//i.test(url))return false;
   try{
-    const response=await fetch(url,{method:"GET",cache:"no-store",redirect:"follow",signal:AbortSignal.timeout(15000)});
+    const response=await fetch(url,{method:"GET",cache:"no-store",redirect:"follow",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
     return response.status<500;
   }catch{return false}
 }
@@ -1154,7 +1155,7 @@ async function retainedEngineFile(install:any,previousDeploymentId:string,uid:st
   const {token,teamId}=await customerVercelCredentials(String(install.auth_user_id));
   const url=new URL("/v7/deployments/"+encodeURIComponent(previousDeploymentId)+"/files/"+encodeURIComponent(uid),"https://api.vercel.com");
   if(teamId)url.searchParams.set("teamId",String(teamId));
-  const response=await fetch(url,{headers:{authorization:"Bearer "+token,accept:"application/octet-stream"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(30000)});
+  const response=await fetch(url,{headers:{authorization:"Bearer "+token,accept:"application/octet-stream"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(TIMEOUT.upload)});
   if(!response.ok)fail("Unable to retrieve retained Engine file "+entry.file,409,"ENGINE_SOURCE_INVENTORY_UNAVAILABLE");
   const body=Buffer.from(await response.arrayBuffer());
   const candidates=[body];
@@ -1222,7 +1223,7 @@ async function signedEngineHealth(install:any,url:string,projectId:string){
   if(!origin)fail("Engine validation URL is invalid",409,"ENGINE_HEALTH_UNVERIFIED");
   const secret=await customerInstallationDbSecret(String(install.id)),timestamp=String(Math.floor(Date.now()/1000));
   const signature=createHmac("sha256",secret).update(timestamp+".").digest("hex");
-  const response=await fetch(origin+"/api/host/link",{method:"GET",headers:{"x-orbitfs-engine-secret":secret,"x-orbitfs-timestamp":timestamp,"x-orbitfs-signature":signature},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20000)});
+  const response=await fetch(origin+"/api/host/link",{method:"GET",headers:{"x-orbitfs-engine-secret":secret,"x-orbitfs-timestamp":timestamp,"x-orbitfs-signature":signature},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
   const body=await response.json().catch(()=>null);
   if(!response.ok||body?.ok!==true||String(body.state?.installationId||"")!==String(install.installation_id)||String(body.state?.projectId||"")!==projectId)fail("Engine runtime did not confirm its registered installation and project",502,"ENGINE_HEALTH_UNVERIFIED");
 }

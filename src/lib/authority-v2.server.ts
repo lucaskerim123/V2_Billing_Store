@@ -1,3 +1,4 @@
+import {TIMEOUT,timeoutSignal,isReadMethod,authorityReadTimeout,authorityWriteTimeout} from './timeout-policy.mjs';
 import {headers as requestHeaders} from 'next/headers';
 import {configuredMainUrl,isMainApiUrl,fetchMainWithRecovery} from '@/lib/mini-core';
 import {currentExecutionLease,type ExecutionLease} from '@/lib/orbitfs-execution-context';
@@ -19,6 +20,7 @@ function credential(){
  if(!/^lm2_[A-Za-z0-9_-]{43}$/.test(token))v2Error('V2_CREDENTIAL_REQUIRED',503);
  return token;
 }
+const verifiedTimeouts:Partial<Record<Role,number>>={};
 const routes=/^\/(?:connections|health|products|licenses(?:\/[a-f0-9-]{36}(?:\/(?:commerce|account-enforcement|customer-rotate))?)?|release-channels(?:\/access)?|releases(?:\/[a-f0-9-]{36}(?:\/(?:artifact|history))?)?|installations(?:\/(?:operations|control|lifecycle|history))?|deployment|database-packages(?:\/[a-f0-9-]{36})?|diagnostics\/errors)$/;
 async function request(path:string,init:RequestInit={},role:Role='billing',override?:string){
  if(authorityVersion()!=='v2')v2Error('V2_NOT_SELECTED');
@@ -31,8 +33,10 @@ async function request(path:string,init:RequestInit={},role:Role='billing',overr
  headers.set('x-orbitfs-system',role==='deployer'?'customer_deployer':'billing_store');
  if(identity)headers.set('x-orbitfs-workload-identity',identity);
  if(init.body)headers.set('content-type','application/json');
- const timeout=Math.min(120000,Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS)||10000));
- const send=(base:string,probe=false)=>{if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);return fetch(new URL(base+(probe?'/health':path)),{method:probe?'GET':init.method||'GET',body:probe?undefined:init.body,headers,cache:'no-store',redirect:'error',signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(probe?5000:timeout)]):AbortSignal.timeout(probe?5000:timeout)});};
+ const configured=verifiedTimeouts[role]??authorityReadTimeout(process.env.MASTER_API_TIMEOUT_MS);
+ const transfer=isReadMethod(init.method)&&(/\/artifact$/.test(u.pathname)||/\/database-packages\/[a-f0-9-]{36}$/.test(u.pathname));
+ const timeout=transfer?TIMEOUT.longOperation:isReadMethod(init.method)?authorityReadTimeout(configured):authorityWriteTimeout(configured);
+ const send=(base:string,probe=false)=>{if(!isMainApiUrl(base))v2Error('V2_URL_NOT_APPROVED',400);return fetch(new URL(base+(probe?'/health':path)),{method:probe?'GET':init.method||'GET',body:probe?undefined:init.body,headers,cache:'no-store',redirect:'error',signal:timeoutSignal(probe?authorityReadTimeout(configured):timeout,init.signal)});};
  return fetchMainWithRecovery({configured:process.env.LICENSE_MASTER_URL,override,method:init.method||'GET',send:base=>send(base),probe:base=>send(base,true),signal:init.signal??undefined,verify:state=>state?.ok===true&&state.api_version==='v2'&&state.service==='license-manager'&&state.authority==='orbitfs-license-manager'&&state.source==='main'&&state.caller===(role==='billing'?'billing_store':'customer_deployer')&&state.database==='reachable'&&state.final_authorization===false});
 }
 async function failure(response:Response):Promise<never>{
@@ -49,6 +53,7 @@ export async function v2Json(path:string,init:RequestInit={},role:Role='billing'
 export async function v2Connection(role:Role='billing',base?:string){
  const body=await v2Json('/connections',{},role,base),connection=body.connection;
  if(body.authority!=='orbitfs-license-manager'||body.registry_version!==2||body.source!=='main'||!isMainApiUrl(connection?.authority_url)||connection?.api_version!=='v2'||connection?.credential_type!=='machine'||connection?.system_id!==(role==='billing'?'billing_store':'customer_deployer')||!Array.isArray(connection.scopes)||!connection.scopes.every((scope:unknown)=>typeof scope==='string')||!Number.isInteger(connection.timeout_ms)||connection.timeout_ms<1000||connection.timeout_ms>60000)v2Error('V2_CONNECTION_IDENTITY_MISMATCH',503);
+ verifiedTimeouts[role]=connection.timeout_ms;
  return connection;
 }
 export async function v2Health(base?:string){

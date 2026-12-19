@@ -1,3 +1,4 @@
+import {TIMEOUT} from '../../../../../../lib/timeout-policy.mjs';
 import {requireOrbitAdmin} from "@/lib/orbitfs-deployment";
 import {licenseDb} from "@/lib/license-api";
 import {masterRequest} from "@/lib/master-api";
@@ -40,7 +41,7 @@ export async function GET(req:Request){
    if(operationId&&feed.incident){
     authorityStatus="unconfirmed";
     try{
-     const remote=await masterRequest("/api/v1/installations/operations?"+new URLSearchParams({installation_id:install.installation_id,license_id:licenseId,operation_id:row.id}).toString(),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(4000)},"deployer");
+     const remote=await masterRequest("/api/v1/installations/operations?"+new URLSearchParams({installation_id:install.installation_id,license_id:licenseId,operation_id:row.id}).toString(),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.normalRead)},"deployer");
      const incident=verifiedAuthorityIncident(row,remote);
      if(incident){feed.incident=incident;authorityStatus="confirmed";}
     }catch{/* Local projection must not be promoted to authority. */}

@@ -1,3 +1,4 @@
+import {TIMEOUT,timeoutSignal} from './timeout-policy.mjs';
 // Public connection state only; no credentials are ever used for discovery.
 export const MINI_CORE_URL='https://lpopvzrgxsfedzkvjpac.supabase.co/functions/v1/mini-core';
 export const CORE_URL=MINI_CORE_URL; // compatibility export, not an environment override
@@ -9,7 +10,7 @@ export function parseCoreState(body:any):CoreState{
  if(body?.enabled===false||body?.ok!==true||body.core!=='orbitfs-mini-core'||body.apiVersion!=='v2'||body.final_authorization!==false||!['main','fallback'].includes(body.mode)||!isMainApiUrl(body.selectedUrl)||typeof body.revision!=='string'||!/^[1-9][0-9]{0,14}$/.test(body.revision)||!['pending','syncing','complete','partial'].includes(body.syncState))throw Error('Mini Core state unverified');
  return {mode:body.mode,selectedUrl:body.selectedUrl,revision:body.revision,syncState:body.syncState,receipts:body.receipts&&typeof body.receipts==='object'?body.receipts:{},options:[...MAIN_API_URLS]};
 }
-export async function readMiniCore(){const response=await fetch(CORE_URL,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3500)});if(!response.ok)throw Error('Mini Core unavailable');return parseCoreState(await response.json());}
+export async function readMiniCore(signal?:AbortSignal){const response=await fetch(CORE_URL,{cache:'no-store',redirect:'error',signal:timeoutSignal(TIMEOUT.recoveryDiscovery,signal)});if(!response.ok)throw Error('Mini Core unavailable');return parseCoreState(await response.json());}
 // Normal requests never depend on Mini Core. A recovered URL is remembered only after verification.
 let recovered:{url:string;expires:number}|null=null;
 export async function resolveMainUrl(configured?:string){return recovered&&recovered.expires>Date.now()?recovered.url:configuredMainUrl(configured);}

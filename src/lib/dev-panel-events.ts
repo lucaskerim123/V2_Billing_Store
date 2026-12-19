@@ -1,3 +1,4 @@
+import {TIMEOUT} from './timeout-policy.mjs';
 const DEFAULT_URL=String(process.env.DEV_PANEL_URL||"").trim().replace(/\/+$/,"");
 
 function panelUrl(){
@@ -13,18 +14,14 @@ export async function reportDevPanelReleaseEvent(input:any){
  const base=panelUrl();
  const secret=String(process.env.DEV_PANEL_EVENT_SECRET||"").trim();
  if(!base||!secret)return {ok:false,skipped:true,reason:"Dev Panel event reporting is not configured"};
- const controller=new AbortController();
- const timer=setTimeout(()=>controller.abort(),8000);
- try{
-  const response=await fetch(base+"/api/release-events",{
+ const response=await fetch(base+"/api/release-events",{
    method:"POST",
    headers:{"content-type":"application/json",authorization:"Bearer "+secret},
    body:JSON.stringify(input),
    cache:"no-store",
-   signal:controller.signal,
+   signal:AbortSignal.timeout(TIMEOUT.normalWrite),
   });
   const body=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(body?.error||("Dev Panel event endpoint returned HTTP "+response.status));
-  return body;
- }finally{clearTimeout(timer)}
+ return body;
 }

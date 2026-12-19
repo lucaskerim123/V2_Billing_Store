@@ -51,6 +51,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify shared request timeout policy and source discovery
+        run: node --experimental-strip-types --test scripts/timeout-policy.test.mjs scripts/source-discovery.test.mjs scripts/main-proxy.test.mjs
+
       - name: Verify product groups and product-independent storefront
         run: npm run test:product-store-groups
       - name: OrbitFS menu eligibility regression tests

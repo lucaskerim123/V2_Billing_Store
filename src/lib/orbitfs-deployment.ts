@@ -1,3 +1,4 @@
+import {TIMEOUT,timeoutSignal,providerTimeout} from './timeout-policy.mjs';
 import {customerRuntimeAuthorityEnvironment} from '@/lib/authority-v2.server';
 import {currentExecutionLease,markUpdateMutation} from "@/lib/orbitfs-execution-context";
 import {createHash,randomBytes} from "node:crypto";
@@ -241,7 +242,7 @@ async function databaseRestPreflight(install:any,key:string,tables:string[],cred
     const url=new URL(`https://${install.supabase_project_ref}.supabase.co/rest/v1/${table}`);
     url.searchParams.set("select","*");
     url.searchParams.set("limit","1");
-    const response=await fetch(url,{headers:{apikey:key,accept:"application/json",...extraHeaders},cache:"no-store"});
+    const response=await fetch(url,{headers:{apikey:key,accept:"application/json",...extraHeaders},cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
     if(!response.ok){
       const detail=(await response.text()).slice(0,500);
       const code=response.status===401||response.status===403
@@ -256,7 +257,7 @@ async function databaseRuntimeSecretProbe(install:any,key:string,contract:Databa
   url.searchParams.set("select","probe_key,contract_version");
   url.searchParams.set("probe_key","eq.runtime");
   url.searchParams.set("limit","1");
-  const response=await fetch(url,{headers:{apikey:key,accept:"application/json",[contract.runtimeSecretHeader]:dbSecret},cache:"no-store"});
+  const response=await fetch(url,{headers:{apikey:key,accept:"application/json",[contract.runtimeSecretHeader]:dbSecret},cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
   const body:any=await response.json().catch(()=>null);
   if(!response.ok){
     const detail=body&&typeof body==="object"?String(body.message||body.error_description||body.error||"").slice(0,500):"";
@@ -402,7 +403,7 @@ async function supabaseAccessToken(userId:string){
     if(!refresh||!s.supabase_client_id||!secret)throw Object.assign(new Error("Supabase connection needs to be reconnected"),{status:409});
     const form=new URLSearchParams({grant_type:"refresh_token",refresh_token:refresh});
     const basic=Buffer.from(`${s.supabase_client_id}:${secret}`).toString("base64");
-    const r=await fetch("https://api.supabase.com/v1/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded",accept:"application/json",authorization:`Basic ${basic}`},body:form});
+    const r=await fetch("https://api.supabase.com/v1/oauth/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded",accept:"application/json",authorization:`Basic ${basic}`},body:form,signal:AbortSignal.timeout(TIMEOUT.providerWrite)});
     if(!r.ok){
       const detail=await r.text();
       const invalidClient=/Unrecognized.client_id|invalid.client|invalid_client/i.test(detail);
@@ -415,7 +416,7 @@ async function supabaseAccessToken(userId:string){
   return token;
 }
 export async function supabaseApi(userId:string,path:string,init:RequestInit={}){
-  const token=await supabaseAccessToken(userId);const r=await fetch(`${SUPABASE_API}${path}`,{...init,headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});
+  const token=await supabaseAccessToken(userId);const r=await fetch(`${SUPABASE_API}${path}`,{...init,signal:timeoutSignal(/\/database\/query(?:\?|$)/.test(path)?TIMEOUT.longOperation:providerTimeout(init.method),init.signal),headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});
   if(!r.ok){const detail=await r.text(),message=`Supabase API ${r.status}: ${detail}`;if(r.status===401||r.status===403)await licenseDb().from("orbitfs_provider_connections").update({status:"error",last_error:message,updated_at:new Date().toISOString()}).eq("auth_user_id",userId).eq("provider","supabase");throw Object.assign(new Error(message),{status:r.status>=500?502:r.status});}return r.status===204?null:r.json();
 }
 
@@ -432,7 +433,7 @@ export async function parseVercelSuccessResponse(response:Response,path:string,m
   if(!raw.trim()&&acknowledgement)return null;
   try{return JSON.parse(raw)}catch{throw Object.assign(new Error("Vercel returned an invalid or empty response; verify the provider outcome before retrying."),{status:502,code:"VERCEL_RESPONSE_INVALID",retryable:false});}
 }
-export async function vercelApi(userId:string,path:string,init:RequestInit={}){const {token,teamId}=await vercelAccessToken(userId);const r=await fetch(`${VERCEL_API}${withTeam(path,teamId)}`,{...init,headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});if(!r.ok){const detail=await r.text(),message=`Vercel API ${r.status}: ${detail}`;if(r.status===401||r.status===403)await licenseDb().from("orbitfs_provider_connections").update({status:"error",last_error:message,updated_at:new Date().toISOString()}).eq("auth_user_id",userId).eq("provider","vercel");throw Object.assign(new Error(message),{status:r.status>=500?502:r.status});}return parseVercelSuccessResponse(r,path,init.method||"GET")}
+export async function vercelApi(userId:string,path:string,init:RequestInit={}){const {token,teamId}=await vercelAccessToken(userId);const r=await fetch(`${VERCEL_API}${withTeam(path,teamId)}`,{...init,signal:timeoutSignal(providerTimeout(init.method),init.signal),headers:{authorization:`Bearer ${token}`,"content-type":"application/json",...(init.headers||{})}});if(!r.ok){const detail=await r.text(),message=`Vercel API ${r.status}: ${detail}`;if(r.status===401||r.status===403)await licenseDb().from("orbitfs_provider_connections").update({status:"error",last_error:message,updated_at:new Date().toISOString()}).eq("auth_user_id",userId).eq("provider","vercel");throw Object.assign(new Error(message),{status:r.status>=500?502:r.status});}return parseVercelSuccessResponse(r,path,init.method||"GET")}
 
 export async function listSupabaseResources(userId:string){
   const [organizations,projects]=await Promise.all([supabaseApi(userId,"/organizations"),supabaseApi(userId,"/projects")]);
@@ -822,7 +823,7 @@ async function probeSupabaseApiKey(install:any,value:string,kind:"publishable"|"
   const url=`https://${ref}.supabase.co/auth/v1/settings`;
   let response:Response;
   try{
-    response=await fetch(url,{headers:supabaseKeyRequestHeaders(value),cache:"no-store",signal:AbortSignal.timeout(10000)});
+    response=await fetch(url,{headers:supabaseKeyRequestHeaders(value),cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
   }catch(error:any){
     throw Object.assign(new Error(`Could not reach customer Supabase while validating the ${kind} API key: ${String(error?.message||error)}`),{status:502,code:"CUSTOMER_SUPABASE_KEY_PROBE_FAILED"});
   }
@@ -1165,7 +1166,7 @@ export async function resolveProductionUrl(install:any,deployment?:any):Promise<
  return name?`https://${name}`:projectDomain!==".vercel.app"?`https://${projectDomain}`:null;
 }
 export async function checkPublicPanelHealth(url:string,path:string):Promise<boolean>{
- try{const r=await fetch(new URL(path||"/api/health",url),{redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(15000)});return r.status>=200&&r.status<300&&!r.headers.get("x-vercel-mitigated")}catch{return false}
+ try{const r=await fetch(new URL(path||"/api/health",url),{redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.discoveryAttempt)});return r.status>=200&&r.status<300&&!r.headers.get("x-vercel-mitigated")}catch{return false}
 }
 
 export async function syncDeployment(install:any){

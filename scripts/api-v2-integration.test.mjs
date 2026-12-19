@@ -10,7 +10,8 @@ test('Billing connection recovery uses the central revision and local superadmin
 test('MAIN Billing uses V2 and neutral source discovery',()=>{
  const c=read('src/lib/authority-v2.server.ts'),proxy=read('src/proxy.ts'),routing=read('src/lib/source-routing.ts');
  assert.match(c,/v!=='v2'/);
- assert.match(proxy,/https:\/\/incendiarynetworks\.cc\/api\/source-state/);
+ assert.match(proxy,/readAuthoritySourceState\(\)/);
+ assert.match(read('src/lib/authority-source-state.ts'),/https:\/\/incendiarynetworks\.cc/);
  assert.doesNotMatch(proxy,/incendiarynetworks\.cc\/api\/v1\/source-configuration/);
  assert.match(routing,/https:\/\/incendiarynetworks\.cc\/api\/source-routing/);
 });

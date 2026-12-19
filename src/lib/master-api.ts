@@ -1,3 +1,4 @@
+import {authorityReadTimeout,timeoutSignal} from './timeout-policy.mjs';
 import {authorityVersion,v2LegacyRequest,v2Health,v2Artifact,v2DatabasePackage,v2Acquire,v2Settle,v2Deployment,v2Error,v2Lifecycle,v2LifecycleState,v2LeaseIdentity} from '@/lib/authority-v2.server';
 import {currentExecutionLease,type ExecutionLease} from "@/lib/orbitfs-execution-context";
 import {notifyRecordedDeployment} from "@/lib/authoritative-deployment-notices";
@@ -6,15 +7,15 @@ import {errorMessage} from "@/lib/error-message";
 
 async function configuredMasterApiBase(){return getMasterApiUrl();}
 
-const timeoutMs=()=>Math.max(1000,Number(process.env.MASTER_API_TIMEOUT_MS||10000));
+const timeoutMs=()=>authorityReadTimeout(process.env.MASTER_API_TIMEOUT_MS);
 const getCacheSeconds=()=>Math.min(300,Math.max(0,Number(process.env.MASTER_API_CACHE_SECONDS||30)));
 type MasterRole="billing"|"deployer";
 const token=(role:MasterRole="billing")=>String(role==="deployer"?process.env.DEPLOYER_API_TOKEN||"":process.env.BILLING_API_TOKEN||"").trim();
 function requireConfig(role:MasterRole="billing"){const value=token(role);const variable=role==="deployer"?"DEPLOYER_API_TOKEN":"BILLING_API_TOKEN";if(!value)throw new Error(`License Master API token is not configured (set ${variable})`);return {value};}
 function masterPath(path:string){const clean=path.startsWith("/")?path:`/${path}`;return clean.startsWith("/api/v1/")?clean.slice(7):clean.startsWith("/api/")?clean.slice(4):clean;}
 async function fetchWithTimeout(url:string,init:RequestInit,role:MasterRole="billing"){
-  const cfg=requireConfig(role),controller=init.signal?null:new AbortController(),timer=controller?setTimeout(()=>controller.abort(),timeoutMs()):null;
-  const run=async(value:string)=>{const headers=new Headers(init.headers);headers.set("authorization",`Bearer ${value}`);return fetch(url,{...init,headers,signal:init.signal||controller?.signal});};
+  const cfg=requireConfig(role),signal=timeoutSignal(timeoutMs(),init.signal);
+  const run=async(value:string)=>{const headers=new Headers(init.headers);headers.set("authorization",`Bearer ${value}`);return fetch(url,{...init,headers,signal});};
   try{
     let response=await run(cfg.value);
     if(role==="deployer"&&response.status===401){
@@ -23,9 +24,9 @@ async function fetchWithTimeout(url:string,init:RequestInit,role:MasterRole="bil
     }
     return response;
   }catch(error){
-    if(error instanceof Error&&error.name==="AbortError")throw new Error(`License Master request timed out after ${timeoutMs()}ms`);
+    if(error instanceof Error&&["AbortError","TimeoutError"].includes(error.name))throw new Error(`License Master request timed out after ${timeoutMs()}ms`);
     throw new Error(`License Master connection failed: ${error instanceof Error?error.message:String(error)}`);
-  }finally{if(timer)clearTimeout(timer);}
+  }
 }
 export async function masterRequest<T=any>(path:string,init:RequestInit={},role:MasterRole="billing"):Promise<T>{if(authorityVersion()==='v2')return v2LegacyRequest(path,init,role) as Promise<T>;const headers=new Headers(init.headers);if(!headers.has("content-type")&&init.body)headers.set("content-type","application/json");const method=String(init.method||"GET").toUpperCase();const fetchInit:RequestInit={...init,headers};if(method==="GET"&&getCacheSeconds()>0&&fetchInit.cache!=="no-store")(fetchInit as any).next={revalidate:getCacheSeconds()};else fetchInit.cache="no-store";const base=await configuredMasterApiBase();const response=await fetchWithTimeout(`${base}${masterPath(path)}`,fetchInit,role);const text=await response.text();let data:any={};try{data=text?JSON.parse(text):{};}catch{data={error:text||"License Master returned an invalid response"};}if(!response.ok){const code=String(data?.code||"").trim(),message=errorMessage(data?.error??data?.message??data?.detail??code,`License Master request failed (${response.status})`);throw Object.assign(new Error(code&&message!==code?`${message} (${code})`:message),{status:response.status,code:code||undefined});}return data;}
 
@@ -45,7 +46,7 @@ export async function masterHealthState(){
     if(data?.ok!==true||data?.service!=="license-manager")return {ok:false,reachable:false,httpStatus:response.status,error:"License Manager health response was not verified"};
     return {...data,reachable:true,httpStatus:response.status};
   }catch(error:any){
-    if(error instanceof Error&&error.name==="AbortError")return {ok:false,reachable:false,authority_reason:"unreachable",error:`License Manager health timed out after ${timeoutMs()}ms`};
+    if(error instanceof Error&&["AbortError","TimeoutError"].includes(error.name))return {ok:false,reachable:false,authority_reason:"unreachable",error:`License Manager health timed out after ${timeoutMs()}ms`};
     return {ok:false,reachable:false,authority_reason:"unreachable",error:error instanceof Error?error.message:String(error)};
   }finally{clearTimeout(timer);}
 }

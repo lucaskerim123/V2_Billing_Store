@@ -1,3 +1,4 @@
+import {TIMEOUT} from '../../../../../../../../lib/timeout-policy.mjs';
 import {loadInstallation,requireOrbitUser,vercelApi} from "@/lib/orbitfs-deployment";
 import {licenseDb} from "@/lib/license-api";
 import {matchesBuildTarget,projectBuildLogs} from "@/lib/orbitfs-build-console.mjs";
@@ -23,11 +24,11 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string;operat
   if(candidate.error)throw candidate.error;
   if(!candidate.data)return reply({code:"BUILD_NOT_FOUND"},404);
   const target={projectId,deploymentId};
-  const provider=await vercelApi(user.id,"/v13/deployments/"+encodeURIComponent(deploymentId),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(8000)});
+  const provider=await vercelApi(user.id,"/v13/deployments/"+encodeURIComponent(deploymentId),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
   if(!matchesBuildTarget(provider,target))return reply({code:"BUILD_IDENTITY_MISMATCH"},409);
   const raw=String(provider?.readyState||provider?.state||"").toUpperCase();
   const providerState=["QUEUED","INITIALIZING","BUILDING","READY","ERROR","CANCELED","CANCELLED","BLOCKED"].includes(raw)?raw:"UNKNOWN";
-  const events=await vercelApi(user.id,"/v3/deployments/"+encodeURIComponent(deploymentId)+"/events?direction=backward&follow=0&limit=80&builds=1",{method:"GET",cache:"no-store",signal:AbortSignal.timeout(8000)});
+  const events=await vercelApi(user.id,"/v3/deployments/"+encodeURIComponent(deploymentId)+"/events?direction=backward&follow=0&limit=80&builds=1",{method:"GET",cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.providerRead)});
   return reply({version:1,operationId,...target,providerState,observedAt:new Date().toISOString(),logs:projectBuildLogs(events).reverse(),limit:80});
  }catch(error){
   const status=Number((error as {status?:number})?.status)||500;

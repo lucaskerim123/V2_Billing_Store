@@ -1,3 +1,4 @@
+import {TIMEOUT} from '../../../../../../../../lib/timeout-policy.mjs';
 import {httpError,loadInstallation,requireOrbitUser} from "@/lib/orbitfs-deployment";
 import {licenseDb} from "@/lib/license-api";
 import {deploymentProgress,verifiedAuthorityIncident} from "@/lib/orbitfs-deployment-diagnostics.mjs";
@@ -29,7 +30,7 @@ export async function GET(req:Request,{params}:{params:Promise<{id:string;operat
     const claim=operation.detail?.authorityClaim;
     if(feed.incident&&claim?.operationId===operationId&&claim.installationId===install.installation_id&&claim.licenseId){
       try{
-        const remote=await masterRequest("/api/v1/installations/operations?"+new URLSearchParams({installation_id:claim.installationId,license_id:claim.licenseId,operation_id:operationId}).toString(),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(4000)},"deployer");
+        const remote=await masterRequest("/api/v1/installations/operations?"+new URLSearchParams({installation_id:claim.installationId,license_id:claim.licenseId,operation_id:operationId}).toString(),{method:"GET",cache:"no-store",signal:AbortSignal.timeout(TIMEOUT.normalRead)},"deployer");
         const authoritative=verifiedAuthorityIncident(operation,remote);
         if(authoritative)feed.incident=authoritative;
       }catch{/* Local diagnostic remains a projection, not authority. */}

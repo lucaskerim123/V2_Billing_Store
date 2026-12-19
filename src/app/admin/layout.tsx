@@ -1,16 +1,15 @@
 import type { ReactNode } from "react";
 import "@/themes/active/admin.css";
 import AdminLayoutClient from "./AdminLayoutClient";
+import {readAuthoritySourceState} from "@/lib/authority-source-state";
 
 type GithubProfileStatus="primary"|"fallback"|"unknown";
 
 async function githubProfileStatus():Promise<GithubProfileStatus>{
   try{
-    const response=await fetch("https://incendiarynetworks.cc/api/v1/github-profile",{cache:"no-store",signal:AbortSignal.timeout(5000)});
-    if(!response.ok)throw new Error("Profile endpoint unavailable");
-    const body=await response.json();
-    if(body?.profile==="fallback")return "fallback";
-    if(body?.profile==="primary")return "primary";
+    const body=await readAuthoritySourceState();
+    if(body.mode==="fallback")return "fallback";
+    if(body.mode==="main")return "primary";
   }catch{}
   return "unknown";
 }
